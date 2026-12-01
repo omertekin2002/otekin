@@ -32,7 +32,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        node-version: [22, 24]
+        node-version: [22, 24, 26]
     defaults:
       run:
         # Same shell on every OS, so the redirect and the quoted node -e work on Windows too.
