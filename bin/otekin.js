@@ -198,13 +198,26 @@ function parseArgs(argv) {
     reducedMotion: false,
     upgrade: false,
     select: null,
-    // The option that set `select` (`--select`, `-s`, `--cv` or `--resume`), or null for a positional choice.
-    selectOption: null,
+    chatSelectionError: null,
     command: null,
     commandArgs: [],
     error: null,
     errorHelp: false
   };
+
+  function selectChoice(value, option = null) {
+    const selected = normalizeSelect(value);
+    if (!selected) {
+      opts.error ||= unknownChoiceError(value);
+      return;
+    }
+    if (opts.command === 'chat' && selected !== 'chat' && !opts.chatSelectionError) {
+      const alone = option === '--select' ? `--select ${selected}` : option;
+      opts.chatSelectionError = `${option} does not combine with chat. Run "otekin chat" for chat, or "otekin ${alone}" without chat.`;
+    }
+    opts.select = selected;
+  }
+
   let optionsEnded = false;
   // The first positional word after a profile choice: nothing would use it, so it is an error.
   let unexpected = null;
@@ -215,7 +228,7 @@ function parseArgs(argv) {
       if (a === '--' && !optionsEnded) optionsEnded = true;
       else if (opts.command) opts.commandArgs.push(a);
       else if (['chat', 'pilcrow'].includes(a.toLowerCase()) && !opts.select) opts.command = a.toLowerCase();
-      else if (!opts.select) opts.select = a;
+      else if (!opts.select) selectChoice(a);
       else if (unexpected === null) unexpected = a;
     } else if (a === '-h' || a === '--help') opts.help = true;
     else if (a === '-v' || a === '--version') opts.version = true;
@@ -227,23 +240,18 @@ function parseArgs(argv) {
     else if (a === '--status') opts.status = true;
     else if (a === '--reduced-motion') opts.reducedMotion = true;
     else if (a === '--upgrade') opts.upgrade = true;
-    else if (a === '--cv' || a === '--resume') {
-      opts.select = 'cv';
-      opts.selectOption = a;
-    } else if (a === '-s' || a === '--select' || a.startsWith('--select=')) {
+    else if (a === '--cv' || a === '--resume') selectChoice('cv', a);
+    else if (a === '-s' || a === '--select' || a.startsWith('--select=')) {
       const value = a.startsWith('--select=') ? a.slice('--select='.length) : argv[(i += 1)];
-      if (value && value !== '--') {
-        opts.select = value;
-        opts.selectOption = '--select';
-      } else if (!opts.error) {
+      if (value && value !== '--') selectChoice(value, '--select');
+      else if (!opts.error) {
         opts.error = 'Missing value for --select';
         opts.errorHelp = true;
       }
     } else if (!opts.error) opts.error = unknownOptionError(a);
   }
 
-  if (!opts.error && opts.select && !normalizeSelect(opts.select)) opts.error = unknownChoiceError(opts.select);
-  else if (!opts.error && unexpected !== null) opts.error = unexpectedArgumentError(unexpected);
+  if (!opts.error && unexpected !== null) opts.error = unexpectedArgumentError(unexpected);
 
   return opts;
 }
@@ -505,6 +513,12 @@ async function main() {
     return;
   }
 
+  if (opts.upgrade && opts.command !== 'pilcrow') {
+    process.stderr.write('--upgrade works only with pilcrow. Run "otekin pilcrow --upgrade".\n');
+    process.exitCode = 1;
+    return;
+  }
+
   if (opts.help) {
     if (opts.command === 'pilcrow') printPilcrowHelp();
     else printHelp();
@@ -532,12 +546,6 @@ async function main() {
     return;
   }
 
-  if (opts.upgrade) {
-    process.stderr.write('--upgrade works only with pilcrow. Run "otekin pilcrow --upgrade".\n');
-    process.exitCode = 1;
-    return;
-  }
-
   if (opts.linear && opts.command !== 'chat') {
     process.stderr.write('--linear works only with chat. Run "otekin chat --linear".\n');
     process.exitCode = 1;
@@ -550,15 +558,13 @@ async function main() {
     return;
   }
 
-  // `chat --select chat` keeps working; any other choice would be silently ignored by chat.
-  const selected = normalizeSelect(opts.select);
-  if (opts.command === 'chat' && selected && selected !== 'chat') {
-    const alone = opts.selectOption === '--select' ? `--select ${selected}` : opts.selectOption;
-    process.stderr.write(`${opts.selectOption} does not combine with chat. Run "otekin chat" for chat, or "otekin ${alone}" without chat.\n`);
+  if (opts.chatSelectionError) {
+    process.stderr.write(opts.chatSelectionError + '\n');
     process.exitCode = 1;
     return;
   }
 
+  const selected = opts.select;
   if (!opts.command && selected === 'chat' && opts.json) {
     process.stderr.write(INTERACTIVE_JSON_ERROR);
     process.exitCode = 1;
@@ -634,7 +640,6 @@ async function main() {
     process.stdout.write(`${profile.greeting}\n${profile.tagline}\n\n`);
   }
 
-  // parseArgs has already rejected a choice that normalizeSelect doesn't know.
   if (selected) {
     await handleChoice(selected, opts);
     return;

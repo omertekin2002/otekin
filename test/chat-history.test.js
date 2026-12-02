@@ -552,6 +552,15 @@ test('chat history saves exactly what re-stringifying after each dropped entry s
     }
   }
 
+  // A hole is written as null and counts toward the cap until it is dropped.
+  const sparse = { history: [], messages: [], prompts: new Array(1) };
+  const emptyPromptFile = Buffer.byteLength(store.serializeHistory({ ...sparse, prompts: [''] }, now));
+  const last = pad(store.MAX_FILE_BYTES - emptyPromptFile - 1);
+  sparse.prompts.push(last);
+  const savedSparse = assertSameSerialization(sparse, now, 'sparse prompts at cap').text;
+  assert.strictEqual(Buffer.byteLength(savedSparse), store.MAX_FILE_BYTES - 1);
+  assert.deepStrictEqual(JSON.parse(savedSparse).prompts, [last]);
+
   // Nothing left to drop: the history the request needs is over the cap on its own.
   const history = [{ role: 'user', content: 'é'.repeat(store.MAX_FILE_BYTES / 2) }];
   assert.deepStrictEqual(assertSameSerialization({ history, messages: [{ role: 'user', content: 'a' }], prompts: ['b'] }, now, 'too large'),
