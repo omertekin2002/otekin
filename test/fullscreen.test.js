@@ -370,7 +370,8 @@ test('scrolled-up conversations stay in place when cancelling removes research l
   let activity;
   let signal;
   let calls = 0;
-  const ui = await terminalApp({services: {
+  // The compared viewport shows the first reply's answer time, which the real clock would relabel at midnight.
+  const ui = await terminalApp({now: () => new Date(2026, 9, 30, 14, 15, 30).getTime(), services: {
     ...client,
     ensureChatServiceAwake: async () => {},
     async requestChat(_messages, options) {
@@ -658,7 +659,9 @@ function streamingServices() {
 test('streamed reply text appears before done and settles on the canonical answer', async () => {
   const canonical = {message: 'Canonical **answer** with a citation [1].', webSources: [{title: 'Source', url: 'https://example.com/source'}]};
   const {state, services} = streamingServices();
-  const ui = await terminalApp({services});
+  // Both screens show the reply's answer time, so both apps share one clock: two runs a minute apart would differ.
+  const now = () => new Date(2026, 9, 30, 14, 15, 30).getTime();
+  const ui = await terminalApp({services, now});
   let finalScreen;
   try {
     await ui.type('Stream please\r');
@@ -680,7 +683,7 @@ test('streamed reply text appears before done and settles on the canonical answe
     await ui.close();
   }
 
-  const plain = await terminalApp({services: {
+  const plain = await terminalApp({now, services: {
     ...client, ensureChatServiceAwake: async () => {},
     async requestChat(_messages, options) {
       options.onActivity({id: 'search', tool: 'search_web', query: 'live answers', status: 'running'});
