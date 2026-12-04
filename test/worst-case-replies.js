@@ -6,7 +6,7 @@ const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { MAX_RESPONSE_BYTES, assistantMessageFromResponse } = require('../lib/chat-client');
-const { resolveChatResponse } = require('../lib/chat-format');
+const { formatChatResponse, resolveChatResponse, trimTrailingBlankLines } = require('../lib/chat-format');
 const { provisionalText } = require('../lib/stream-preview');
 const { cleanText } = require('../lib/terminal');
 const { saveGeneratedImages } = require('../lib/chat-images');
@@ -16,6 +16,8 @@ const fill = (unit, tail) => unit.repeat(Math.floor(MAX_RESPONSE_BYTES / unit.le
 const inputs = {
   'blank lines': fill('\n\n', 'x'),
   'blank lines with spaces': fill('\n ', 'x'),
+  'internal blank lines': 'Answer.' + fill('\n', 'End.'),
+  'internal blank lines with spaces': 'Answer.' + fill('\n  ', 'End.'),
   'image markdown': fill('![x](data:image/png;base64,'),
   'image openers': fill('!['),
   'C1 OSC introducers': fill('\u009D'),
@@ -25,6 +27,8 @@ const inputs = {
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'otekin-worst-case-'));
 const paths = {
   resolveChatResponse: (text) => resolveChatResponse({ message: text }),
+  // What one-shot `otekin chat "question"` prints: the formatted reply, trimmed by writeLine.
+  oneShotOutput: (text) => trimTrailingBlankLines(formatChatResponse({ message: text })),
   assistantMessageFromResponse: (text) => assistantMessageFromResponse({ message: text }),
   provisionalText,
   cleanText,

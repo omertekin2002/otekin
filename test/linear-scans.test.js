@@ -280,6 +280,10 @@ test('trailing blank lines and whitespace are trimmed exactly as their regular e
   for (const text of randomTexts(pieces, 20000, 12)) {
     assert.strictEqual(trimTrailingBlankLines(text), oldTrailingBlankLines(text), JSON.stringify(text));
   }
+  for (const text of ['', '\n', '\r\n', ' \t', 'x\n \t\r\n\t \n', 'a\n\n\nb', 'a\r\n \r\n\tb\r\n  ',
+    'a\n\n\r', 'a\n\r \n', 'a\n\u000B\n', 'Answer.' + '\n  '.repeat(50) + 'End.' + '\r\n\t'.repeat(50)]) {
+    assert.strictEqual(trimTrailingBlankLines(text), oldTrailingBlankLines(text), JSON.stringify(text));
+  }
   // /save uses trimEnd, which trims exactly the characters of \s.
   for (let code = 0; code <= 0xffff; code += 1) {
     const text = 'x' + String.fromCharCode(code).repeat(2);
