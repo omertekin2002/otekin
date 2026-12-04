@@ -392,6 +392,23 @@ test('CLI one-shot chat sends the joined prompt and prints only the answer', asy
   });
 });
 
+test('CLI one-shot chat prints a reply with 80,000 internal blank lines in linear time', async () => {
+  // writeLine once trimmed with /(?:\r?\n[ \t]*)+$/, which took about 18 s on this reply.
+  for (const line of ['\n', '\n  ']) {
+    const message = 'Answer.' + line.repeat(80000) + 'End.\n\n';
+    await withServer((request, response) => {
+      request.resume();
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ message }));
+    }, async (endpoint) => {
+      const result = await runCli(['chat', 'hi', '--non-interactive'], { OTEKIN_CHAT_API_URL: endpoint });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.strictEqual(result.stdout, 'Answer.' + line.repeat(80000) + 'End.\n');
+      assert.strictEqual(result.stderr, '');
+    });
+  }
+});
+
 test('CLI rejects unknown options without sending anything', async () => {
   await withServer((request, response) => {
     request.resume();

@@ -10,7 +10,7 @@ const {
   probeChatService,
   assistantMessageFromResponse
 } = require('../lib/chat-client');
-const { formatChatResponse } = require('../lib/chat-format');
+const { formatChatResponse, trimTrailingBlankLines } = require('../lib/chat-format');
 const { saveGeneratedImages } = require('../lib/chat-images');
 const { browserCommand } = require('../lib/browser');
 const chatHistory = require('../lib/chat-history');
@@ -343,7 +343,7 @@ function restoreTerminal() {
 }
 
 function writeLine(value) {
-  process.stdout.write(String(value).replace(/(?:\r?\n[ \t]*)+$/, '') + '\n');
+  process.stdout.write(trimTrailingBlankLines(String(value)) + '\n');
 }
 
 async function runOneShotChat(prompt, opts) {
