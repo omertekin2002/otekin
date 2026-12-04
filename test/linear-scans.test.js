@@ -4,7 +4,7 @@ const assert = require('assert');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { cleanText, stringifyJsonForOutput } = require('../lib/terminal');
-const { trimTrailingBlankLines } = require('../lib/chat-format');
+const { trimTrailingBlankLines, parseSourceBlock } = require('../lib/chat-format');
 const { assistantMessageFromResponse } = require('../lib/chat-client');
 const { provisionalText } = require('../lib/stream-preview');
 const { replaceGeneratedPngs } = require('../lib/chat-images');
@@ -26,6 +26,7 @@ const oldProvisionalText = (text) => hidePartialImageData(
 const oldGeneratedPngs = (text) =>
   text.replace(/!\[[^\]]*\]\(data:image\/png;base64,([A-Za-z0-9+/]+={0,2})\)/g, (_match, base64) => `<${base64}>`);
 const oldTrailingBlankLines = (text) => text.replace(/(?:\r?\n[ \t]*)+$/, '');
+const oldNumberedSource = /^\s*[-*]\s+\[(\d+)\]\s+\[((?:\\.|[^\]])+)\]\(\s*<?(https?:\/\/[^>\s]+)>?\s*\)\s*$/i;
 
 function seededRandom() {
   let seed = 1;
@@ -67,6 +68,43 @@ test('Markdown image scans match the regular expressions they replace', () => {
     assert.strictEqual(provisionalText(text), oldProvisionalText(text), label);
     assert.strictEqual(replaceGeneratedPngs(text, (base64) => `<${base64}>`), oldGeneratedPngs(text), label);
   }
+});
+
+test('numbered source lines parse as their ambiguous regular expression did, unless that read a backslash on its own', () => {
+  const prefixes = ['- ', '* ', '  - ', '-', '1. '];
+  const numbers = ['[1] ', '[22]  ', '[0] ', '[1]', ''];
+  const suffixes = ['](https://x.test/)', '](<http://y.test/p>)', ']( <HTTPS://x.test/a> ) ', ']', '](https://x.test/ b)', '](ftp://x)', ''];
+  const titlePieces = ['[', ']', '\\', '\\\\', '\\]', '\\[', '](', '(', ')', '<', '>', 'a', ' b', '*', '\t', '\r', '\u2028'];
+  // mulberry32: seededRandom never draws some pairs of pieces in a row, such as '\\' then '\r'.
+  let seed = 1;
+  const random = (limit) => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let value = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    value ^= value + Math.imul(value ^ (value >>> 7), 61 | value);
+    return ((value ^ (value >>> 14)) >>> 0) % limit;
+  };
+  const pick = (choices) => choices[random(choices.length)];
+  let compared = 0;
+  let lone = 0;
+  for (let run = 0; run < 30000; run += 1) {
+    let title = '';
+    for (let count = 1 + random(8); count > 0; count -= 1) title += pick(titlePieces);
+    const text = pick(prefixes) + pick(numbers) + '[' + title + pick(suffixes);
+    const old = text.match(oldNumberedSource);
+    const parsed = parseSourceBlock(text);
+    // The old expression could also read a backslash on its own, which shifts how the ones after it
+    // pair up or ends a title at `\\]`; only such titles may now be rejected.
+    if (old && !/^(?:\\[\s\S]|[^\]\\])+$/.test(old[2])) {
+      lone += 1;
+      continue;
+    }
+    if (old) compared += 1;
+    const expected = old && Number(old[1]) > 0
+      ? [{ number: Number(old[1]), title: old[2].replace(/\\(.)/g, '$1'), url: old[3].replace(/>$/, '') }]
+      : parsed.filter((source) => !('number' in source));
+    assert.deepStrictEqual(parsed, expected, JSON.stringify(text));
+  }
+  assert.ok(compared > 1000 && lone > 100, `${compared} numbered source lines, ${lone} with a lone backslash`);
 });
 
 test('trailing blank lines and whitespace are trimmed exactly as their regular expressions did', () => {

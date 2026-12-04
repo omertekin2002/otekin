@@ -19,7 +19,8 @@ const inputs = {
   'image markdown': fill('![x](data:image/png;base64,'),
   'image openers': fill('!['),
   'C1 OSC introducers': fill('\u009D'),
-  'trailing spaces': fill(' ', 'x') + ' '.repeat(1024)
+  'trailing spaces': fill(' ', 'x') + ' '.repeat(1024),
+  'source title backslashes': 'Answer.\n\nSources:\n- [1] [' + fill('\\', '](https://example.com/a b)')
 };
 const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'otekin-worst-case-'));
 const paths = {
