@@ -290,6 +290,56 @@ test('partial stable metadata matches legacy footer sources once without droppin
   }), response.message);
 });
 
+test('sources match footer lines by URL once each, in footer order, after positional claims', () => {
+  const sources = (message, webSources) => resolveChatResponse({ message, webSources }).sources;
+
+  // Two footer lines with one URL fill two stable IDs in footer order.
+  assert.deepStrictEqual(sources(
+    'A.\n\nSources:\n1. [First copy](https://dup.test/)\n2. [Second copy](https://dup.test/)',
+    [{ number: 10, url: 'https://dup.test/' }, { number: 11, url: 'https://dup.test/' }]
+  ), [
+    { number: 10, title: 'First copy', url: 'https://dup.test/' },
+    { number: 11, title: 'Second copy', url: 'https://dup.test/' }
+  ]);
+
+  // A footer line a numberless source claimed by position is skipped by a later URL match.
+  assert.deepStrictEqual(sources(
+    'A.\n\nSources:\n1. [A first](https://a.test/)\n2. [A second](https://a.test/)',
+    [{ title: 'Positional', url: 'https://a.test/' }, { number: 20, url: 'https://a.test/' }]
+  ), [
+    { number: 1, title: 'Positional', url: 'https://a.test/' },
+    { number: 20, title: 'A second', url: 'https://a.test/' }
+  ]);
+  // And a footer line a URL match claimed first is not claimed again by position.
+  assert.deepStrictEqual(sources(
+    'A.\n\nSources:\n1. [A](https://a.test/)\n2. [B](https://b.test/)',
+    [{ number: 20, url: 'https://b.test/' }, { title: 'Positional', url: 'https://x.test/' }]
+  ), [
+    { number: 20, title: 'B', url: 'https://b.test/' },
+    { number: 2, title: 'Positional', url: 'https://x.test/' },
+    { number: 1, title: 'A', url: 'https://a.test/' }
+  ]);
+
+  // URLs that don't parse never match, even when their text is identical.
+  assert.deepStrictEqual(sources('A.\n\nSources:\n1. https://[bad', [{ number: 5, title: 'Bad', url: 'https://[bad' }]), [
+    { number: 5, title: 'Bad', url: null },
+    { number: 1, title: 'Source 1', url: null }
+  ]);
+  assert.deepStrictEqual(sources(
+    'A [3]\n\nSources:\n- [3] [T](https://t.test/)\n- https://[bad',
+    [{ number: 7, title: 'Bad', url: 'https://[bad' }]
+  ), [{ number: 3, title: 'T', url: 'https://t.test/' }, { number: 2, title: '', url: null }]);
+
+  // URLs match once normalized, and the first catalog entry with a URL wins.
+  assert.deepStrictEqual(sources('A.\n\nSources:\n1. http://x.test', [{ number: 9, title: 'Nine', url: 'http://x.test/' }]), [
+    { number: 9, title: 'Nine', url: 'http://x.test/' }
+  ]);
+  assert.deepStrictEqual(sources(
+    'A [1]\n\nSources:\n- [1] [One](https://one.test/)\n- http://x.test',
+    [{ number: 9, title: 'Nine', url: 'http://x.test/' }, { number: 12, title: 'Also nine', url: 'HTTP://X.TEST' }]
+  ), [{ number: 1, title: 'One', url: 'https://one.test/' }, { number: 9, title: 'Nine', url: 'http://x.test/' }]);
+});
+
 test('invalid footer IDs are omitted without rounding or renumbering valid citations', () => {
   const message = 'Answer [2]\n\nSources:\n- [0] [Zero](<https://wrong.test/zero>)\n- [9007199254740993] [Unsafe](<https://wrong.test/unsafe>)\n- [2] [Valid](<https://source.test/>)';
   assert.strictEqual(formatChatResponse({ message }), 'Answer [2]\n\nSources: [2] Valid');
