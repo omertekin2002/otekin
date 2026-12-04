@@ -73,6 +73,32 @@ test('source parsing accepts numbered Markdown links and rejects unrelated text'
   assert.deepStrictEqual(parseSourceBlock('not a source line'), []);
 });
 
+test('numbered source titles unescape backslash-escaped brackets and backslashes', () => {
+  assert.deepStrictEqual(parseSourceBlock('- [1] [A \\] b](<https://x.test/>)'), [
+    { number: 1, title: 'A ] b', url: 'https://x.test/' }
+  ]);
+  // How the gateway writes a title with brackets, a backslash and Markdown characters.
+  assert.deepStrictEqual(parseSourceBlock('- [2] [\\[C:\\\\dir\\] \\*bold\\*](<https://y.test/a>)'), [
+    { number: 2, title: '[C:\\dir] *bold*', url: 'https://y.test/a' }
+  ]);
+  // A backslash before a line terminator stays, as it did when a regular expression parsed the line.
+  assert.deepStrictEqual(parseSourceBlock('- [3] [a\\\rb\\\u2028c](https://z.test/)'), [
+    { number: 3, title: 'a\\\rb\\\u2028c', url: 'https://z.test/' }
+  ]);
+  assert.deepStrictEqual(parseSourceBlock('- [4] [a\\](https://z.test/)\n- [5] [b\\'), []);
+});
+
+test('a long run of backslashes in an unfinished source line is rejected in linear time', () => {
+  for (const count of [40, 5000, 100001]) {
+    const message = `Answer text.\n\nSources:\n- [1] [${'\\'.repeat(count)}](https://example.com/a b)\n`;
+    const started = Date.now();
+    const resolved = resolveChatResponse({ message });
+    const elapsed = Date.now() - started;
+    assert.deepStrictEqual(resolved.sources, [], `${count} backslashes`);
+    assert.ok(elapsed < 1000, `${count} backslashes took ${elapsed} ms`);
+  }
+});
+
 test('formats only the cited subset of a retained catalog with stable source numbers', () => {
   const response = {
     message: 'Answer [2]\n\nSources:\n- [2] [Current source](<https://source.test/new>)',
