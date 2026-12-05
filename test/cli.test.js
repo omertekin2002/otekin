@@ -25,6 +25,7 @@ const REDRAW = /\u001b\[[0-9;?]*[A-HJK]|\u001b\[\?1049|\r/;
 
 // `nodeArgs` such as `-r <preload>` go before the CLI; an `undefined` env value unsets it.
 // `input` is written to the CLI's stdin before it is closed. `cwd` defaults to the repository.
+// The run fails after `timeoutMs`.
 function cliEnv(env) {
   const childEnv = Object.assign({}, process.env, {
     OTEKIN_CHAT_API_URL: 'http://127.0.0.1:1/v1/chat',
@@ -36,7 +37,7 @@ function cliEnv(env) {
   return childEnv;
 }
 
-function runCli(args, env, nodeArgs, input, cwd = ROOT) {
+function runCli(args, env, nodeArgs, input, cwd = ROOT, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, (nodeArgs || []).concat(CLI, args), {
       cwd,
@@ -48,7 +49,7 @@ function runCli(args, env, nodeArgs, input, cwd = ROOT) {
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`CLI timed out: ${args.join(' ')}`));
-    }, 5000);
+    }, timeoutMs);
 
     child.stdout.on('data', (chunk) => stdout.push(chunk));
     child.stderr.on('data', (chunk) => stderr.push(chunk));
@@ -157,6 +158,30 @@ test('CLI help and version include chat without changing version behavior', asyn
   assert.strictEqual(version.code, 0);
   assert.strictEqual(version.stdout, `${pkg.version}\n`);
   assert.strictEqual(version.stderr, '');
+});
+
+test('CLI help starts every description in a two-column section at one column', async () => {
+  const help = await runCli(['--help']);
+  assert.strictEqual(help.code, 0);
+  const lines = help.stdout.split('\n');
+  for (const heading of ['Options:', 'Interactive terminal (Node.js 22+):', 'Environment:']) {
+    const start = lines.indexOf(heading);
+    assert.notStrictEqual(start, -1, `missing section ${heading}`);
+    const columns = new Map();
+    for (const line of lines.slice(start + 1)) {
+      if (line === '') break;
+      // A row is "  <key>  <description>"; a deeper-indented line continues the description above.
+      const row = /^ {2}\S(?:.*?\S)? {2,}(?=\S)/.exec(line);
+      const continuation = /^ {3,}(?=\S)/.exec(line);
+      const match = row || continuation;
+      assert.ok(match, `${heading} has a line with no description column: ${JSON.stringify(line)}`);
+      columns.set(line, match[0].length);
+    }
+    assert.ok(columns.size > 1, `${heading} has fewer than two rows`);
+    const distinct = new Set(columns.values());
+    assert.strictEqual(distinct.size, 1,
+      `${heading} descriptions start at different columns:\n${[...columns].map(([line, column]) => `${column + 1}: ${line}`).join('\n')}`);
+  }
 });
 
 test('Pilcrow CLI dispatches installation and upgrade without entering chat', async () => {
@@ -798,6 +823,38 @@ test('CLI does not send conversation data when the health check fails', async ()
     response.writeHead(500, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ error: 'unavailable' }));
   });
+});
+
+// How long one refused connection to `port` takes to fail here: at once on Linux and macOS, but
+// about 2 s on Windows, which retries a refused SYN. Timing bounds add it once per attempt.
+function refusedConnectMs(port) {
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.once('error', () => resolve(Date.now() - startedAt));
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(Date.now() - startedAt);
+    });
+  });
+}
+
+test('CLI says it cannot reach the chat service within seconds when the readiness check is refused', async () => {
+  let refused = 0;
+  await withTcpServer(() => {}, async (port) => { refused = port; });
+  const connectMs = await refusedConnectMs(refused);
+  const limitMs = 10000 + 3 * connectMs;
+  for (const args of [['chat', 'hi'], ['--json', 'chat', 'hi']]) {
+    const startedAt = Date.now();
+    // Three refused readiness checks, 1 s then 2 s apart; the old wake-up budget was 2 minutes.
+    const result = await runCli(args, { OTEKIN_CHAT_API_URL: `http://127.0.0.1:${refused}/chat` },
+      [], '', ROOT, limitMs + 5000);
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < limitMs, `took ${elapsedMs} ms (one refused connect: ${connectMs} ms)`);
+    assert.strictEqual(result.code, 1, args.join(' '));
+    assert.strictEqual(result.stdout, '');
+    assert.strictEqual(result.stderr, 'Chat error: Unable to reach chat service. Your question was not sent.\n');
+  }
 });
 
 test('CLI rejects promptless non-TTY and promptless JSON chat locally', async () => {
