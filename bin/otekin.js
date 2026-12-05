@@ -344,6 +344,19 @@ function restoreTerminal() {
   if (process.stdout.isTTY) showCursor();
 }
 
+// What a write to stdout fails with once the program reading it has gone away, as in
+// `otekin chat "…" | head -2`. Windows can report a closed pipe as EOF.
+const CLOSED_STDOUT_CODES = new Set(['EPIPE', 'EOF', 'ERR_STREAM_DESTROYED']);
+
+// Nothing otekin prints from here on can be read, so stop quietly, as other command-line tools
+// do: no stack trace, and the exit code the command already set (else 0). Exiting also ends an
+// in-flight chat request or linear session. Any other stdout error is rethrown, as before.
+function onStdoutError(error) {
+  if (!error || !CLOSED_STDOUT_CODES.has(error.code)) throw error;
+  restoreTerminal();
+  process.exit();
+}
+
 function writeLine(value) {
   process.stdout.write(trimTrailingBlankLines(String(value)) + '\n');
 }
@@ -652,6 +665,8 @@ async function main() {
 
   printNonInteractive();
 }
+
+process.stdout.on('error', onStdoutError);
 
 main().catch((err) => {
   restoreTerminal();
