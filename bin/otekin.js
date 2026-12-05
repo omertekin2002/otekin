@@ -10,7 +10,7 @@ const {
   probeChatService,
   assistantMessageFromResponse
 } = require('../lib/chat-client');
-const { formatChatResponse } = require('../lib/chat-format');
+const { formatChatResponse, trimTrailingBlankLines } = require('../lib/chat-format');
 const { saveGeneratedImages } = require('../lib/chat-images');
 const { browserCommand } = require('../lib/browser');
 const chatHistory = require('../lib/chat-history');
@@ -106,8 +106,10 @@ Environment:
   OTEKIN_REDUCED_MOTION=1  Same as --reduced-motion (0 or empty leaves motion on)
 
 In a terminal, one-shot chat shows the reply as it streams in, then replaces it
-with the final answer. Ctrl+C cancels it and exits with code 130. Piped, --json
-and TERM=dumb output print only the final answer.
+with the final answer and a compact row of clickable source labels. Ctrl+C
+cancels it and exits with code 130. Piped, redirected and TERM=dumb output print
+only the final answer, then each source's number, full title and URL as plain
+text. --json adds snippets and gateway metadata.
 
 Linear chat (otekin chat --linear) reads one question per line, from the keyboard
 or piped input, and prints each finished reply once, with numbered sources and
@@ -342,8 +344,21 @@ function restoreTerminal() {
   if (process.stdout.isTTY) showCursor();
 }
 
+// What a write to stdout fails with once the program reading it has gone away, as in
+// `otekin chat "…" | head -2`. Windows can report a closed pipe as EOF.
+const CLOSED_STDOUT_CODES = new Set(['EPIPE', 'EOF', 'ERR_STREAM_DESTROYED']);
+
+// Nothing otekin prints from here on can be read, so stop quietly, as other command-line tools
+// do: no stack trace, and the exit code the command already set (else 0). Exiting also ends an
+// in-flight chat request or linear session. Any other stdout error is rethrown, as before.
+function onStdoutError(error) {
+  if (!error || !CLOSED_STDOUT_CODES.has(error.code)) throw error;
+  restoreTerminal();
+  process.exit();
+}
+
 function writeLine(value) {
-  process.stdout.write(String(value).replace(/(?:\r?\n[ \t]*)+$/, '') + '\n');
+  process.stdout.write(trimTrailingBlankLines(String(value)) + '\n');
 }
 
 async function runOneShotChat(prompt, opts) {
@@ -408,9 +423,12 @@ async function runOneShotChat(prompt, opts) {
       process.stdout.write(stringifyJsonForOutput(response) + '\n');
     } else {
       if (outputTheme.interactive) process.stdout.write('\n' + outputTheme.strong('  AI') + '\n\n');
+      // A terminal gets the compact, clickable source row; piped, redirected and TERM=dumb
+      // output lists each source's full title and URL, as linear chat does.
       writeLine(formatChatResponse(saveGeneratedImages(response), {
         hyperlinks: outputTheme.interactive,
-        color: outputTheme.color
+        color: outputTheme.color,
+        sourceList: !outputTheme.interactive
       }));
       if (outputTheme.interactive) process.stdout.write('\n');
     }
@@ -647,6 +665,8 @@ async function main() {
 
   printNonInteractive();
 }
+
+process.stdout.on('error', onStdoutError);
 
 main().catch((err) => {
   restoreTerminal();

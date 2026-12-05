@@ -10,6 +10,7 @@ const path = require('path');
 const { Terminal } = require('@xterm/headless');
 const pkg = require('../package.json');
 const chatHistory = require('../lib/chat-history');
+const { formatLinearReply } = require('../lib/linear-chat');
 const { startDownGateway } = require('./down-gateway');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -24,18 +25,22 @@ const REDRAW = /\u001b\[[0-9;?]*[A-HJK]|\u001b\[\?1049|\r/;
 
 // `nodeArgs` such as `-r <preload>` go before the CLI; an `undefined` env value unsets it.
 // `input` is written to the CLI's stdin before it is closed. `cwd` defaults to the repository.
+function cliEnv(env) {
+  const childEnv = Object.assign({}, process.env, {
+    OTEKIN_CHAT_API_URL: 'http://127.0.0.1:1/v1/chat',
+    OTEKIN_CHAT_HEALTH_URL: ''
+  }, env || {});
+  Object.keys(childEnv).forEach((key) => {
+    if (childEnv[key] === undefined) delete childEnv[key];
+  });
+  return childEnv;
+}
+
 function runCli(args, env, nodeArgs, input, cwd = ROOT) {
   return new Promise((resolve, reject) => {
-    const childEnv = Object.assign({}, process.env, {
-      OTEKIN_CHAT_API_URL: 'http://127.0.0.1:1/v1/chat',
-      OTEKIN_CHAT_HEALTH_URL: ''
-    }, env || {});
-    Object.keys(childEnv).forEach((key) => {
-      if (childEnv[key] === undefined) delete childEnv[key];
-    });
     const child = spawn(process.execPath, (nodeArgs || []).concat(CLI, args), {
       cwd,
-      env: childEnv,
+      env: cliEnv(env),
       stdio: ['pipe', 'pipe', 'pipe']
     });
     const stdout = [];
@@ -392,6 +397,23 @@ test('CLI one-shot chat sends the joined prompt and prints only the answer', asy
   });
 });
 
+test('CLI one-shot chat prints a reply with 80,000 internal blank lines in linear time', async () => {
+  // writeLine once trimmed with /(?:\r?\n[ \t]*)+$/, which took about 18 s on this reply.
+  for (const line of ['\n', '\n  ']) {
+    const message = 'Answer.' + line.repeat(80000) + 'End.\n\n';
+    await withServer((request, response) => {
+      request.resume();
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ message }));
+    }, async (endpoint) => {
+      const result = await runCli(['chat', 'hi', '--non-interactive'], { OTEKIN_CHAT_API_URL: endpoint });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.strictEqual(result.stdout, 'Answer.' + line.repeat(80000) + 'End.\n');
+      assert.strictEqual(result.stderr, '');
+    });
+  }
+});
+
 test('CLI rejects unknown options without sending anything', async () => {
   await withServer((request, response) => {
     request.resume();
@@ -624,7 +646,7 @@ test('CLI one-shot --json output is byte-identical to JSON.stringify without con
   });
 });
 
-test('CLI compacts researched source links in ordinary output', async () => {
+test('CLI one-shot piped output lists each source with its full title and URL', async () => {
   const redirect = 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/very-long-token';
   await withServer((request, response) => {
     request.resume();
@@ -638,10 +660,58 @@ test('CLI compacts researched source links in ordinary output', async () => {
       OTEKIN_CHAT_API_URL: endpoint
     });
     assert.strictEqual(result.code, 0);
-    assert.strictEqual(result.stdout, 'Answer with a citation [1].\n\nSources: [1] example.com\n');
-    assert.doesNotMatch(result.stdout, /vertexaisearch/);
+    assert.strictEqual(result.stdout, `Answer with a citation [1].\n\nSources:\n1. example.com ${redirect}\n`);
     assert.strictEqual(result.stderr, '');
   });
+});
+
+// A reply citing gapped sources: a title over 48 characters, one with no URL, one with an unsafe URL
+// and one with bidi and zero-width characters in its title.
+const LONG_TITLE = 'A source title that is much longer than forty-eight characters, kept whole';
+const GAPPED_REPLY = {
+  message: 'Answer \u202ewith\u202c citations\u200b [1][65][70][80].',
+  webSources: [
+    { number: 1, title: LONG_TITLE, url: 'https://example.com/a?q=1' },
+    { number: 65, title: 'Title without a safe URL' },
+    { number: 70, title: 'Unsafe link', url: 'javascript:alert(1)' },
+    { number: 80, title: '\u202eEvil\u202c title\u200b', url: 'https://example.com/d' }
+  ]
+};
+const GAPPED_LIST = [
+  'Answer with citations [1][65][70][80].',
+  '',
+  'Sources:',
+  `1. ${LONG_TITLE} https://example.com/a?q=1`,
+  '65. Title without a safe URL',
+  '70. Unsafe link',
+  '80. Evil title https://example.com/d'
+].join('\n') + '\n';
+
+test('CLI one-shot piped output keeps gapped numbers and long titles, never printing unsafe URLs', async () => {
+  for (const [reply, expected] of [
+    [GAPPED_REPLY, GAPPED_LIST],
+    // A gateway footer line with a link that isn't http(s) is dropped; a safe footer link replaces an unsafe one.
+    [{
+      message: 'Answer [3][4].\n\nSources:\n- [3] [Data](<data:text/html,hi>)\n- [4] [Kept](<https://example.com/4>)',
+      webSources: [{ number: 3, title: 'Data', url: 'data:text/html,hi' }, { number: 4, title: 'Kept', url: 'javascript:void(0)' }]
+    }, 'Answer [3][4].\n\nSources:\n4. Kept https://example.com/4\n'],
+    // A reply that cites nothing prints only its answer.
+    [{ message: 'No sources here.\n\n', webSources: [] }, 'No sources here.\n']
+  ]) {
+    await withServer((request, response) => {
+      request.resume();
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(reply));
+    }, async (endpoint) => {
+      const result = await runCli(['chat', 'Question'], { OTEKIN_CHAT_API_URL: endpoint });
+      assert.strictEqual(result.code, 0);
+      assert.strictEqual(result.stdout, expected);
+      assert.doesNotMatch(result.stdout, /javascript:|data:text|\u001b|[\u200b\u202a-\u202e]/);
+      assert.strictEqual(result.stderr, '');
+      // One owner of the list format: piped one-shot output is linear chat's reply, byte for byte.
+      assert.strictEqual(result.stdout, formatLinearReply(reply) + '\n');
+    });
+  }
 });
 
 test('CLI one-shot chat prints the answer and sources without bidi overrides or zero-width characters', async () => {
@@ -655,7 +725,7 @@ test('CLI one-shot chat prints the answer and sources without bidi overrides or 
   }, async (endpoint) => {
     const result = await runCli(['chat', 'Question'], { OTEKIN_CHAT_API_URL: endpoint });
     assert.strictEqual(result.code, 0);
-    assert.strictEqual(result.stdout, 'Answer gnp.exe [1].\n\nSources: [1] Title evil\n');
+    assert.strictEqual(result.stdout, 'Answer gnp.exe [1].\n\nSources:\n1. Title evil https://example.com/a\n');
     assert.strictEqual(result.stderr, '');
   });
 });
@@ -901,6 +971,43 @@ test('CLI one-shot on a dumb terminal or with --json keeps the non-streaming out
     assert.strictEqual(dumb.stderr + json.stderr, '');
   });
   assert.deepStrictEqual(bodies.map((body) => body.stream), [false, false]);
+});
+
+test('CLI one-shot on a TERM=dumb terminal lists each source with its full title and URL', async () => {
+  await withServer(async (request, response) => {
+    assert.strictEqual(JSON.parse(await readBody(request)).stream, false);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(GAPPED_REPLY));
+  }, async (endpoint) => {
+    const dumb = await runTtyChat(['chat', 'hi'], { OTEKIN_CHAT_API_URL: endpoint, TERM: 'dumb' });
+    assert.strictEqual(dumb.code, 0);
+    assert.strictEqual(dumb.stdout, GAPPED_LIST);
+    assert.strictEqual(dumb.stderr, '');
+  });
+});
+
+test('CLI one-shot on a terminal keeps the compact clickable source row, with and without NO_COLOR', async () => {
+  for (const env of [{}, { NO_COLOR: '1' }]) {
+    await withServer(streamReply([{ type: 'done', ...GAPPED_REPLY }]), async (endpoint) => {
+      const result = await runTtyChat(['chat', 'hi'], { OTEKIN_CHAT_API_URL: endpoint, ...env });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.strictEqual(result.stderr, '');
+      const link = (url, label) => `\u001b]8;;${url}\u0007${label}\u001b]8;;\u0007`;
+      const row = 'Sources: ' + [
+        link('https://example.com/a?q=1', '[1] A source title that is much longer than forty-e…'),
+        '[65] Title without a safe URL',
+        '[70] Unsafe link',
+        link('https://example.com/d', '[80] Evil title')
+      ].join(' · ');
+      assert(result.stdout.includes(env.NO_COLOR ? row : `\u001b[2m${row}\u001b[0m`), JSON.stringify(result.stdout));
+      if (env.NO_COLOR) assert.doesNotMatch(result.stdout, SGR);
+      // The URLs are only link targets: the visible text is the compact row.
+      // The 60-column screen wraps the row; joined again, it is the row's visible text, without URLs.
+      assert.strictEqual(result.screen.split('\n').slice(5).join(''), 'Sources: [1] A source title that is ' +
+        'much longer than forty-e… · [65] Title without a safe URL · [70] Unsafe link · [80] Evil title');
+      assert.doesNotMatch(result.screen, /https?:|example\.com/);
+    });
+  }
 });
 
 function linearGateway(bodies, reply) {
@@ -1559,4 +1666,99 @@ test('CLI help documents --reduced-motion and OTEKIN_REDUCED_MOTION', async () =
   assert.match(help.stdout, /Options:[^]*--reduced-motion\s+Show a static status instead of spinners and timers[^]*Environment:/);
   assert.match(help.stdout, /Environment:[^]*OTEKIN_REDUCED_MOTION=1\s+Same as --reduced-motion \(0 or empty leaves motion on\)/);
   assert.match(help.stdout, /no spinner or seconds counter/);
+});
+
+// Runs the CLI with stdout as a pipe the test closes, like `otekin … | true` (closeAt 'start') or
+// `otekin … | head -1` (closeAt 'first-chunk'). A null `input` leaves stdin open, so only the
+// closed pipe can end a linear session. The 5 s timeout is how promptly the CLI must exit.
+function runCliWithClosedStdout(args, env, { input = '', closeAt = 'start' } = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [CLI].concat(args), {
+      cwd: ROOT,
+      env: cliEnv(env),
+      stdio: ['pipe', 'pipe', 'pipe']
+    });
+    const stderr = [];
+    let stdoutBytes = 0;
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`CLI did not exit after its stdout closed: ${args.join(' ')}`));
+    }, 5000);
+
+    if (closeAt === 'start') child.stdout.destroy();
+    else {
+      child.stdout.once('data', (chunk) => {
+        stdoutBytes = chunk.length;
+        child.stdout.destroy();
+      });
+    }
+    child.stderr.on('data', (chunk) => stderr.push(chunk));
+    child.stdin.on('error', () => {});
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('exit', () => child.stdin.destroy());
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdoutBytes, stderr: Buffer.concat(stderr).toString('utf8') });
+    });
+    if (input !== null) child.stdin.end(input);
+  });
+}
+
+// Far more than a pipe buffer holds (64 KiB on Linux), so the CLI is still writing when it closes.
+const LARGE_REPLY = Array.from({ length: 4000 }, (_, index) => `Line ${index + 1}: ${'x'.repeat(60)}`).join('\n');
+
+test('CLI exits 0 without a stack trace when the reader of its profile, help, JSON or version output closes', async () => {
+  for (const args of [['--non-interactive'], ['--help'], ['--json'], ['--version']]) {
+    for (let run = 0; run < 3; run += 1) {
+      const result = await runCliWithClosedStdout(args);
+      assert.strictEqual(result.stderr, '', args.join(' '));
+      assert.strictEqual(result.code, 0, args.join(' '));
+      assert.strictEqual(result.signal, null, args.join(' '));
+    }
+  }
+});
+
+test('CLI keeps the exit code a command already set when the reader of its output closes', async () => {
+  // Nothing listens on port 1, so chat --status prints "unavailable" and exits 1.
+  for (const args of [['chat', '--status'], ['chat', '--status', '--json']]) {
+    const result = await runCliWithClosedStdout(args);
+    assert.strictEqual(result.stderr, '', args.join(' '));
+    assert.strictEqual(result.code, 1, args.join(' '));
+  }
+});
+
+test('CLI one-shot chat exits 0 when the reader of a large reply closes after the first chunk', async () => {
+  await withServer((request, response) => {
+    request.resume();
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ message: LARGE_REPLY, provider: 'fixture' }));
+  }, async (endpoint) => {
+    for (const args of [['chat', 'q'], ['chat', 'q', '--json']]) {
+      const result = await runCliWithClosedStdout(args, { OTEKIN_CHAT_API_URL: endpoint }, { closeAt: 'first-chunk' });
+      assert(result.stdoutBytes > 0, args.join(' '));
+      assert.strictEqual(result.stderr, '', args.join(' '));
+      assert.strictEqual(result.code, 0, args.join(' '));
+    }
+  });
+});
+
+test('CLI linear chat with piped input exits 0 when the reader of its replies closes, even with stdin still open', async () => {
+  const bodies = [];
+  await withServer(linearGateway(bodies, () => ({
+    events: [{ type: 'done', message: LARGE_REPLY, model: 'fixture-model' }]
+  })), async (endpoint) => {
+    // Questions piped in, then a prompt argument with stdin left open, waiting for the next line.
+    for (const { args, input } of [
+      { args: ['chat', '--linear'], input: 'Q1\nQ2\n' },
+      { args: ['chat', '--linear', 'Q1'], input: null }
+    ]) {
+      const result = await runCliWithClosedStdout(args, { OTEKIN_CHAT_API_URL: endpoint }, { input, closeAt: 'first-chunk' });
+      assert(result.stdoutBytes > 0, String(input));
+      assert.strictEqual(result.stderr, '', String(input));
+      assert.strictEqual(result.code, 0, String(input));
+    }
+  });
 });
