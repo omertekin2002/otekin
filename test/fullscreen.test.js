@@ -554,6 +554,87 @@ test('Tab on narrow terminals preserves unsent drafts, including while a reply i
   }
 });
 
+test('narrowing the terminal while the rail has focus gives focus back to the composer', async () => {
+  const requests = [];
+  const services = {
+    ...client, ensureChatServiceAwake: async () => {},
+    requestChat: async messages => {requests.push(messages); return {message: 'Noted.'};}
+  };
+  // The last cursor show/hide sequence the app wrote decides whether the cursor is visible.
+  const cursorShown = ui => (ui.raw().match(/\u001b\[\?25[hl]/g) || []).pop() === '\u001b[?25h';
+  const ui = await terminalApp({services});
+  const composer = () => ui.screen().split('\n').find(line => line.includes('│ ›')) || '';
+  try {
+    await ui.type('\t\u001b[B');
+    await ui.expectScreen(/› About Ömer/);
+    await ui.waitUntil(() => !cursorShown(ui), 'the rail took focus but the cursor stayed shown');
+    await ui.resize(80, 30);
+    await ui.expectScreen(/Enter send · Ctrl\+J newline[^\n]*Ctrl\+C exit\s*$/);
+    assert.doesNotMatch(ui.screen(), /WORKSPACE/);
+    await ui.type('hello\u001b[D');
+    await ui.expectScreen(/│ › hello/);
+    // The cursor is shown again, on the draft's last character.
+    await ui.waitUntil(() => cursorShown(ui) && ui.emulator.buffer.active.cursorX === composer().indexOf('hello') + 4,
+      'the cursor is not shown at the caret');
+    assert.strictEqual(ui.emulator.buffer.active.cursorY, ui.screen().split('\n').indexOf(composer()));
+    // Tab with a draft changes nothing, as in a terminal that was always narrow.
+    const cursor = ui.emulator.buffer.active.cursorX;
+    await ui.type('\t');
+    await ui.settle();
+    assert.match(composer(), /│ › hello/);
+    assert(cursorShown(ui));
+    assert.strictEqual(ui.emulator.buffer.active.cursorX, cursor);
+    // Enter sends the draft, and ↑ recalls it.
+    await ui.type('\r');
+    await ui.expectScreen(/Noted\./);
+    assert.strictEqual(requests.length, 1);
+    assert.strictEqual(requests[0][requests[0].length - 1].content, 'hello');
+    await ui.type('\u001b[A');
+    await ui.expectScreen(/│ › hello/);
+    await ui.type('\u0015');
+    await ui.expectScreen(/│ › Ask anything/);
+
+    // Widening again leaves focus on the composer; Tab still moves it to the rail.
+    await ui.resize(110, 30);
+    await ui.expectScreen(/WORKSPACE/);
+    await ui.settle();
+    assert.match(ui.screen(), /› Chat/);
+    assert.doesNotMatch(ui.screen(), /› About Ömer/);
+    assert(cursorShown(ui), 'the cursor was hidden after widening');
+    await ui.type('\t');
+    await ui.expectScreen(/› About Ömer/);
+    await ui.waitUntil(() => !cursorShown(ui), 'Tab did not move focus to the rail');
+  } finally {
+    await ui.close();
+  }
+
+  // Without color, the composer gets back its round border and › marker.
+  const plain = await terminalApp({env: {NO_COLOR: '1'}});
+  const lines = () => plain.screen().split('\n');
+  // A one-line composer sits just above the footer; this is its top border.
+  const composerTop = () => lines()[lines().length - 4];
+  try {
+    await plain.type('\t\u001b[B');
+    await plain.expectScreen(/› About Ömer/);
+    assert(!lines().some(line => line.includes('│ ›')), 'unfocused composer hides its › marker');
+    assert.match(composerTop(), /┌/);
+    await plain.resize(80, 30);
+    await plain.type('draft');
+    await plain.expectScreen(/│ › draft/);
+    assert.match(lines()[lines().length - 3], /│ › draft/);
+    assert.match(composerTop(), /^ ╭─+╮$/);
+    await plain.resize(110, 30);
+    await plain.expectScreen(/WORKSPACE/);
+    await plain.settle();
+    assert.match(plain.screen(), /› Chat/);
+    assert.doesNotMatch(plain.screen(), /› About Ömer/);
+    assert.match(lines()[lines().length - 3], /│ › draft/);
+    assert.match(composerTop(), /╭─+╮$/);
+  } finally {
+    await plain.close();
+  }
+});
+
 test('Down preserves a new draft unless it is leaving an active prompt recall session', async () => {
   const ui = await terminalApp({services: {
     ...client, ensureChatServiceAwake: async () => {},
