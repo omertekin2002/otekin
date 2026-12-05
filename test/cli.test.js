@@ -159,6 +159,30 @@ test('CLI help and version include chat without changing version behavior', asyn
   assert.strictEqual(version.stderr, '');
 });
 
+test('CLI help starts every description in a two-column section at one column', async () => {
+  const help = await runCli(['--help']);
+  assert.strictEqual(help.code, 0);
+  const lines = help.stdout.split('\n');
+  for (const heading of ['Options:', 'Interactive terminal (Node.js 22+):', 'Environment:']) {
+    const start = lines.indexOf(heading);
+    assert.notStrictEqual(start, -1, `missing section ${heading}`);
+    const columns = new Map();
+    for (const line of lines.slice(start + 1)) {
+      if (line === '') break;
+      // A row is "  <key>  <description>"; a deeper-indented line continues the description above.
+      const row = /^ {2}\S(?:.*?\S)? {2,}(?=\S)/.exec(line);
+      const continuation = /^ {3,}(?=\S)/.exec(line);
+      const match = row || continuation;
+      assert.ok(match, `${heading} has a line with no description column: ${JSON.stringify(line)}`);
+      columns.set(line, match[0].length);
+    }
+    assert.ok(columns.size > 1, `${heading} has fewer than two rows`);
+    const distinct = new Set(columns.values());
+    assert.strictEqual(distinct.size, 1,
+      `${heading} descriptions start at different columns:\n${[...columns].map(([line, column]) => `${column + 1}: ${line}`).join('\n')}`);
+  }
+});
+
 test('Pilcrow CLI dispatches installation and upgrade without entering chat', async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'otekin-pilcrow-cli-'));
   const preload = path.join(directory, 'installer.cjs');

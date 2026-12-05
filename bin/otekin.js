@@ -79,26 +79,26 @@ Examples:
   npx otekin --select chat
 
 Interactive terminal (Node.js 22+):
-  Enter                    Send a message
+  Enter                     Send a message
   Ctrl+J, Alt+Enter         Insert a newline (Shift+Enter where supported)
-  Tab                      Focus navigation / complete a slash command
-  Page Up / Page Down      Scroll the conversation
-  Esc                      Cancel the current request
-  Ctrl+C                   Cancel a request, or exit when idle
-  /help                    Show all keyboard shortcuts
-  /profile                 About Ömer
+  Tab                       Focus navigation / complete a slash command
+  Page Up / Page Down       Scroll the conversation
+  Esc                       Cancel the current request
+  Ctrl+C                    Cancel a request, or exit when idle
+  /help                     Show all keyboard shortcuts
+  /profile                  About Ömer
   /website, /linkedin, /cv  Open profile links
-  /retry                   Send your last message again
-  /save                    Save the conversation as a Markdown file
-  /copy                    Copy the latest reply and its sources to the clipboard
-                           (saved as a Markdown file when no clipboard works)
-  /sources                 Show the full titles and links of a reply's sources
-  /clear                   Clear the conversation and delete saved history
-  /exit, /quit             End the chat session
-  //text                   Send a message that starts with /
+  /retry                    Send your last message again
+  /save                     Save the conversation as a Markdown file
+  /copy                     Copy the latest reply and its sources to the clipboard
+                            (saved as a Markdown file when no clipboard works)
+  /sources                  Show the full titles and links of a reply's sources
+  /clear                    Clear the conversation and delete saved history
+  /exit, /quit              End the chat session
+  //text                    Send a message that starts with /
 
 Environment:
-  NO_COLOR                Disable terminal colors
+  NO_COLOR                 Disable terminal colors
   OTEKIN_CHAT_API_URL      Override the HTTP(S) chat endpoint (no API key required)
   OTEKIN_CHAT_HEALTH_URL   Override its HTTP(S) health endpoint (defaults to /healthz)
   OTEKIN_NO_HISTORY=1      Never load or save chat history
