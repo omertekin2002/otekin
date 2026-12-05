@@ -5,6 +5,7 @@ const {
   formatChatResponse,
   resolveChatResponse,
   formatResolvedResponse,
+  formatResolvedSourceList,
   splitSourceBlock,
   parseSourceBlock
 } = require('../lib/chat-format');
@@ -476,4 +477,44 @@ test('sources keep their whole title, up to what saved history accepts, while th
     history: [], messages: [{ role: 'assistant', content: 'x', ...resolved }], prompts: []
   }));
   assert.deepStrictEqual(saved.messages[0].sources, resolved.sources);
+});
+
+test('formatResolvedSourceList lists gapped sources with full titles and only safe URLs', () => {
+  const longTitle = 'A source title that is much longer than forty-eight characters, kept whole';
+  const response = {
+    message: 'Answer \u202ewith\u202c\u200b **citations** [1][65][70][80].\u001b[31m',
+    webSources: [
+      { number: 1, title: longTitle, url: 'https://example.com/a?q=1' },
+      { number: 65, title: 'No URL' },
+      { number: 70, title: 'Script', url: 'javascript:alert(1)' },
+      { number: 80, title: 'Bidi \u2067evil\u2069\ufeff\u200b title', url: 'https://example.com/\u202ed' }
+    ]
+  };
+  const expected = [
+    'Answer with **citations** [1][65][70][80].',
+    '',
+    'Sources:',
+    `1. ${longTitle} https://example.com/a?q=1`,
+    '65. No URL',
+    '70. Script',
+    '80. Bidi evil title https://example.com/%E2%80%AEd'
+  ].join('\n');
+  const resolved = resolveChatResponse(response);
+  assert.strictEqual(formatResolvedSourceList(resolved), expected);
+  assert.strictEqual(formatChatResponse(response, { sourceList: true, hyperlinks: true }), expected);
+  assert.doesNotMatch(expected, /\u001b|javascript:/);
+  // With color, only the answer is styled: the list stays plain.
+  assert.strictEqual(
+    formatResolvedSourceList(resolved, { color: true }),
+    expected.replace('**citations**', '\u001b[1mcitations\u001b[0m')
+  );
+});
+
+test('formatResolvedSourceList prints only the answer without sources, and only sources without an answer', () => {
+  assert.strictEqual(formatResolvedSourceList({ answer: 'Just an answer.', sources: [] }), 'Just an answer.');
+  assert.strictEqual(formatChatResponse({ message: 'No sources.' }, { sourceList: true }), 'No sources.');
+  assert.strictEqual(
+    formatResolvedSourceList({ answer: '', sources: [{ number: 2, title: 'Only', url: 'https://example.com/' }] }),
+    'Sources:\n2. Only https://example.com/'
+  );
 });
