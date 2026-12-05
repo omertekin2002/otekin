@@ -10,6 +10,7 @@ const path = require('path');
 const { Terminal } = require('@xterm/headless');
 const pkg = require('../package.json');
 const chatHistory = require('../lib/chat-history');
+const { formatLinearReply } = require('../lib/linear-chat');
 const { startDownGateway } = require('./down-gateway');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -641,7 +642,7 @@ test('CLI one-shot --json output is byte-identical to JSON.stringify without con
   });
 });
 
-test('CLI compacts researched source links in ordinary output', async () => {
+test('CLI one-shot piped output lists each source with its full title and URL', async () => {
   const redirect = 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/very-long-token';
   await withServer((request, response) => {
     request.resume();
@@ -655,10 +656,58 @@ test('CLI compacts researched source links in ordinary output', async () => {
       OTEKIN_CHAT_API_URL: endpoint
     });
     assert.strictEqual(result.code, 0);
-    assert.strictEqual(result.stdout, 'Answer with a citation [1].\n\nSources: [1] example.com\n');
-    assert.doesNotMatch(result.stdout, /vertexaisearch/);
+    assert.strictEqual(result.stdout, `Answer with a citation [1].\n\nSources:\n1. example.com ${redirect}\n`);
     assert.strictEqual(result.stderr, '');
   });
+});
+
+// A reply citing gapped sources: a title over 48 characters, one with no URL, one with an unsafe URL
+// and one with bidi and zero-width characters in its title.
+const LONG_TITLE = 'A source title that is much longer than forty-eight characters, kept whole';
+const GAPPED_REPLY = {
+  message: 'Answer \u202ewith\u202c citations\u200b [1][65][70][80].',
+  webSources: [
+    { number: 1, title: LONG_TITLE, url: 'https://example.com/a?q=1' },
+    { number: 65, title: 'Title without a safe URL' },
+    { number: 70, title: 'Unsafe link', url: 'javascript:alert(1)' },
+    { number: 80, title: '\u202eEvil\u202c title\u200b', url: 'https://example.com/d' }
+  ]
+};
+const GAPPED_LIST = [
+  'Answer with citations [1][65][70][80].',
+  '',
+  'Sources:',
+  `1. ${LONG_TITLE} https://example.com/a?q=1`,
+  '65. Title without a safe URL',
+  '70. Unsafe link',
+  '80. Evil title https://example.com/d'
+].join('\n') + '\n';
+
+test('CLI one-shot piped output keeps gapped numbers and long titles, never printing unsafe URLs', async () => {
+  for (const [reply, expected] of [
+    [GAPPED_REPLY, GAPPED_LIST],
+    // A gateway footer line with a link that isn't http(s) is dropped; a safe footer link replaces an unsafe one.
+    [{
+      message: 'Answer [3][4].\n\nSources:\n- [3] [Data](<data:text/html,hi>)\n- [4] [Kept](<https://example.com/4>)',
+      webSources: [{ number: 3, title: 'Data', url: 'data:text/html,hi' }, { number: 4, title: 'Kept', url: 'javascript:void(0)' }]
+    }, 'Answer [3][4].\n\nSources:\n4. Kept https://example.com/4\n'],
+    // A reply that cites nothing prints only its answer.
+    [{ message: 'No sources here.\n\n', webSources: [] }, 'No sources here.\n']
+  ]) {
+    await withServer((request, response) => {
+      request.resume();
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(reply));
+    }, async (endpoint) => {
+      const result = await runCli(['chat', 'Question'], { OTEKIN_CHAT_API_URL: endpoint });
+      assert.strictEqual(result.code, 0);
+      assert.strictEqual(result.stdout, expected);
+      assert.doesNotMatch(result.stdout, /javascript:|data:text|\u001b|[\u200b\u202a-\u202e]/);
+      assert.strictEqual(result.stderr, '');
+      // One owner of the list format: piped one-shot output is linear chat's reply, byte for byte.
+      assert.strictEqual(result.stdout, formatLinearReply(reply) + '\n');
+    });
+  }
 });
 
 test('CLI one-shot chat prints the answer and sources without bidi overrides or zero-width characters', async () => {
@@ -672,7 +721,7 @@ test('CLI one-shot chat prints the answer and sources without bidi overrides or 
   }, async (endpoint) => {
     const result = await runCli(['chat', 'Question'], { OTEKIN_CHAT_API_URL: endpoint });
     assert.strictEqual(result.code, 0);
-    assert.strictEqual(result.stdout, 'Answer gnp.exe [1].\n\nSources: [1] Title evil\n');
+    assert.strictEqual(result.stdout, 'Answer gnp.exe [1].\n\nSources:\n1. Title evil https://example.com/a\n');
     assert.strictEqual(result.stderr, '');
   });
 });
@@ -918,6 +967,43 @@ test('CLI one-shot on a dumb terminal or with --json keeps the non-streaming out
     assert.strictEqual(dumb.stderr + json.stderr, '');
   });
   assert.deepStrictEqual(bodies.map((body) => body.stream), [false, false]);
+});
+
+test('CLI one-shot on a TERM=dumb terminal lists each source with its full title and URL', async () => {
+  await withServer(async (request, response) => {
+    assert.strictEqual(JSON.parse(await readBody(request)).stream, false);
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(GAPPED_REPLY));
+  }, async (endpoint) => {
+    const dumb = await runTtyChat(['chat', 'hi'], { OTEKIN_CHAT_API_URL: endpoint, TERM: 'dumb' });
+    assert.strictEqual(dumb.code, 0);
+    assert.strictEqual(dumb.stdout, GAPPED_LIST);
+    assert.strictEqual(dumb.stderr, '');
+  });
+});
+
+test('CLI one-shot on a terminal keeps the compact clickable source row, with and without NO_COLOR', async () => {
+  for (const env of [{}, { NO_COLOR: '1' }]) {
+    await withServer(streamReply([{ type: 'done', ...GAPPED_REPLY }]), async (endpoint) => {
+      const result = await runTtyChat(['chat', 'hi'], { OTEKIN_CHAT_API_URL: endpoint, ...env });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.strictEqual(result.stderr, '');
+      const link = (url, label) => `\u001b]8;;${url}\u0007${label}\u001b]8;;\u0007`;
+      const row = 'Sources: ' + [
+        link('https://example.com/a?q=1', '[1] A source title that is much longer than forty-e…'),
+        '[65] Title without a safe URL',
+        '[70] Unsafe link',
+        link('https://example.com/d', '[80] Evil title')
+      ].join(' · ');
+      assert(result.stdout.includes(env.NO_COLOR ? row : `\u001b[2m${row}\u001b[0m`), JSON.stringify(result.stdout));
+      if (env.NO_COLOR) assert.doesNotMatch(result.stdout, SGR);
+      // The URLs are only link targets: the visible text is the compact row.
+      // The 60-column screen wraps the row; joined again, it is the row's visible text, without URLs.
+      assert.strictEqual(result.screen.split('\n').slice(5).join(''), 'Sources: [1] A source title that is ' +
+        'much longer than forty-e… · [65] Title without a safe URL · [70] Unsafe link · [80] Evil title');
+      assert.doesNotMatch(result.screen, /https?:|example\.com/);
+    });
+  }
 });
 
 function linearGateway(bodies, reply) {

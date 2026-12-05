@@ -106,8 +106,10 @@ Environment:
   OTEKIN_REDUCED_MOTION=1  Same as --reduced-motion (0 or empty leaves motion on)
 
 In a terminal, one-shot chat shows the reply as it streams in, then replaces it
-with the final answer. Ctrl+C cancels it and exits with code 130. Piped, --json
-and TERM=dumb output print only the final answer.
+with the final answer and a compact row of clickable source labels. Ctrl+C
+cancels it and exits with code 130. Piped, redirected and TERM=dumb output print
+only the final answer, then each source's number, full title and URL as plain
+text. --json adds snippets and gateway metadata.
 
 Linear chat (otekin chat --linear) reads one question per line, from the keyboard
 or piped input, and prints each finished reply once, with numbered sources and
@@ -408,9 +410,12 @@ async function runOneShotChat(prompt, opts) {
       process.stdout.write(stringifyJsonForOutput(response) + '\n');
     } else {
       if (outputTheme.interactive) process.stdout.write('\n' + outputTheme.strong('  AI') + '\n\n');
+      // A terminal gets the compact, clickable source row; piped, redirected and TERM=dumb
+      // output lists each source's full title and URL, as linear chat does.
       writeLine(formatChatResponse(saveGeneratedImages(response), {
         hyperlinks: outputTheme.interactive,
-        color: outputTheme.color
+        color: outputTheme.color,
+        sourceList: !outputTheme.interactive
       }));
       if (outputTheme.interactive) process.stdout.write('\n');
     }
