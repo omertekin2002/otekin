@@ -628,9 +628,40 @@ test('CLI rejects --select without a value', async () => {
     assert.match(result.stderr, /Usage:/);
   }
 
-  const valid = await runCli(['--select=linkedin', '--no-open']);
-  assert.strictEqual(valid.code, 0);
-  assert.match(valid.stdout, /Link: https:\/\/www\.linkedin\.com/);
+  // An option-shaped word after --select is a missing value, not an unknown choice,
+  // even when a valid choice follows it.
+  for (const args of [
+    ['--select', '--help'],
+    ['-s', '--no-open'],
+    ['--select', '--cv'],
+    ['--select', '-x'],
+    ['chat', '--select', '--linear'],
+    ['--select', '--no-open', 'cv']
+  ]) {
+    const result = await runCli(args);
+    assert.strictEqual(result.code, 1, args.join(' '));
+    assert.strictEqual(result.stdout, '', args.join(' '));
+    assert.match(result.stderr, /^Missing value for --select\n/, args.join(' '));
+    assert.match(result.stderr, /Usage:/, args.join(' '));
+    assert.doesNotMatch(result.stderr, /Unknown choice/, args.join(' '));
+  }
+
+  // The explicit = form still treats the word as the value the user gave.
+  const explicit = await runCli(['--select=--help']);
+  assert.strictEqual(explicit.code, 1);
+  assert.strictEqual(explicit.stdout, '');
+  assert.match(explicit.stderr, /^Unknown choice: --help\n/);
+
+  // An earlier error still wins over a later missing value.
+  const unknownFirst = await runCli(['--bogus', '--select', '--help']);
+  assert.strictEqual(unknownFirst.code, 1);
+  assert.match(unknownFirst.stderr, /^Unknown option: --bogus\n/);
+
+  for (const args of [['--select=linkedin', '--no-open'], ['--select', 'cv', '--no-open'], ['-s', 'website', '--no-open']]) {
+    const valid = await runCli(args);
+    assert.strictEqual(valid.code, 0, args.join(' '));
+    assert.match(valid.stdout, /Link: https:\/\//, args.join(' '));
+  }
 });
 
 test('CLI one-shot --json preserves the complete gateway response', async () => {

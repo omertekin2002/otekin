@@ -256,7 +256,11 @@ function parseArgs(argv) {
     else if (a === '--upgrade') opts.upgrade = true;
     else if (a === '--cv' || a === '--resume') selectChoice('cv', a);
     else if (a === '-s' || a === '--select' || a.startsWith('--select=')) {
-      const value = a.startsWith('--select=') ? a.slice('--select='.length) : argv[(i += 1)];
+      let value;
+      if (a.startsWith('--select=')) value = a.slice('--select='.length);
+      // An option-shaped next word is never a choice: the value is missing, and that word
+      // is left to be parsed as the option it is. An explicit --select=--x still reports it.
+      else if (!OPTION_SHAPE.test(argv[i + 1] ?? '')) value = argv[(i += 1)];
       if (value && value !== '--') selectChoice(value, '--select');
       else if (!opts.error) {
         opts.error = 'Missing value for --select';
