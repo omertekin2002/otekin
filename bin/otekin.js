@@ -17,7 +17,7 @@ const chatHistory = require('../lib/chat-history');
 const { historyFileFor } = chatHistory;
 const {
   cleanText, chatErrorMessage, chatFailureStage, safeRequestId, createTheme, startProgress, createActivityDisplay, reducedMotionFor,
-  stringifyJsonForOutput
+  stringifyJsonForOutput, isClosedStdoutError
 } = require('../lib/terminal');
 const { createStreamPreview } = require('../lib/stream-preview');
 const profile = require('../lib/profile');
@@ -356,15 +356,13 @@ function restoreTerminal() {
   if (process.stdout.isTTY) showCursor();
 }
 
-// What a write to stdout fails with once the program reading it has gone away, as in
-// `otekin chat "…" | head -2`. Windows can report a closed pipe as EOF.
-const CLOSED_STDOUT_CODES = new Set(['EPIPE', 'EOF', 'ERR_STREAM_DESTROYED']);
-
-// Nothing otekin prints from here on can be read, so stop quietly, as other command-line tools
-// do: no stack trace, and the exit code the command already set (else 0). Exiting also ends an
-// in-flight chat request or linear session. Any other stdout error is rethrown, as before.
+// When a write to stdout fails because the program reading it has gone away (isClosedStdoutError
+// in lib/terminal.js lists the codes that count), nothing otekin prints from here on can be read,
+// so stop quietly, as other command-line tools do: no stack trace, and the exit code the command
+// already set (else 0). Exiting also ends an in-flight chat request or linear session. Any other
+// stdout error is rethrown, as before.
 function onStdoutError(error) {
-  if (!error || !CLOSED_STDOUT_CODES.has(error.code)) throw error;
+  if (!isClosedStdoutError(error)) throw error;
   restoreTerminal();
   process.exit();
 }
