@@ -4,6 +4,7 @@ const assert = require('assert');
 const dns = require('dns');
 const http = require('http');
 const net = require('net');
+const { mock } = require('node:test');
 const {
   MAX_MESSAGE_CHARACTERS,
   MAX_MESSAGES,
@@ -162,28 +163,47 @@ test('ensureChatServiceAwake gives up on a name that does not resolve after 3 at
 });
 
 test('ensureChatServiceAwake starts no connection retry past its window when each failure is slow', async () => {
+  // A fake clock (Date and setTimeout) that only moves when the test ticks it, so how late a slow
+  // runner fires real timers can't change which attempts fall inside the window.
+  const clock = mock.timers;
+  clock.enable({ apis: ['Date', 'setTimeout'], now: 0 });
   const lookup = dns.lookup;
-  let lookups = 0;
-  // A resolver that takes a while to say a name doesn't exist, as one with search domains can.
+  /** @type {number[]} */
+  const lookupsAt = [];
+  // A resolver that takes 80 ms to say a name doesn't exist, as one with search domains can.
   /** @type {any} */ (dns).lookup = (hostname, options, callback) => {
     const done = typeof options === 'function' ? options : callback;
-    lookups += 1;
+    lookupsAt.push(Date.now());
     setTimeout(done, 80, Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }));
   };
   let error;
   try {
-    // The second attempt starts at about 80 + 10 ms and fails at 170 ms; a third would start
-    // after 190 ms, past the 150 ms window.
-    error = await rejection(ensureChatServiceAwake({
+    let settled = false;
+    const wake = rejection(ensureChatServiceAwake({
       endpoint: 'http://otekin-chat.invalid/v1/chat',
       connectionRetryDelayMs: 10,
       connectionWindowMs: 150
-    }));
+    })).then((value) => {
+      settled = true;
+      return value;
+    });
+    // Let every callback that is due run before the clock moves on by 1 ms.
+    for (let elapsedMs = 0; !settled; elapsedMs += 1) {
+      assert.ok(elapsedMs <= 1000, 'still waiting after 1000 fake ms');
+      await new Promise((resolve) => setImmediate(resolve));
+      if (!settled) clock.tick(1);
+    }
+    error = await wake;
   } finally {
     dns.lookup = lookup;
+    clock.reset();
   }
   assert.strictEqual(error.message, 'Unable to reach chat service.');
-  assert.strictEqual(lookups, 2);
+  assert.strictEqual(error.connectionFailed, true);
+  // The first attempt fails at 80 ms and the second starts after the 10 ms delay, at 90 ms, and
+  // fails at 170 ms. A third would start after a 20 ms delay, at 190 ms: past the 150 ms window,
+  // though the default 3 connection attempts would still allow it.
+  assert.deepStrictEqual(lookupsAt, [0, 90]);
 });
 
 test('ensureChatServiceAwake recovers when the connection comes back within its attempts', async () => {
