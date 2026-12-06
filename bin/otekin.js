@@ -188,6 +188,11 @@ function unexpectedArgumentError(arg) {
     'Give one choice, such as "otekin cv". Run "otekin --help" to see the options.';
 }
 
+function conflictingChoicesError(first, second) {
+  return `Conflicting choices: ${first} and ${second}\n` +
+    'Give one choice, such as "otekin cv". Run "otekin --help" to see the options.';
+}
+
 function parseArgs(argv) {
   const opts = {
     help: false,
@@ -217,6 +222,12 @@ function parseArgs(argv) {
     if (opts.command === 'chat' && selected !== 'chat' && !opts.chatSelectionError) {
       const alone = option === '--select' ? `--select ${selected}` : option;
       opts.chatSelectionError = `${option} does not combine with chat. Run "otekin chat" for chat, or "otekin ${alone}" without chat.`;
+    }
+    // Two different choices: refuse rather than open whichever came last. Under a command
+    // (chat, pilcrow) a choice is already an error with its own message.
+    if (!opts.command && opts.select && opts.select !== selected) {
+      opts.error ||= conflictingChoicesError(opts.select, selected);
+      return;
     }
     opts.select = selected;
   }

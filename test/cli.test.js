@@ -330,6 +330,28 @@ test('CLI rejects extra words, unknown choices and conflicting selections withou
       [['chat', 'hi', '--resume'],
         '--resume does not combine with chat. Run "otekin chat" for chat, or "otekin --resume" without chat.\n'],
       [['chat', '--json', 'hi', '--cv'],
+        '--cv does not combine with chat. Run "otekin chat" for chat, or "otekin --cv" without chat.\n'],
+      // Two different choices are refused, naming both in the order given, instead of the last one winning.
+      [['--cv', '--select', 'website', '--no-open'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['cv', '--select', 'website', '--no-open'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['website', '--cv', '--no-open'], `Conflicting choices: website and cv\n${UNEXPECTED_HINT}`],
+      [['--select', 'linkedin', '--select', 'cv', '--no-open'], `Conflicting choices: linkedin and cv\n${UNEXPECTED_HINT}`],
+      [['--select=cv', '-s', 'website', '--no-open'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--select', 'chat', '--cv', '--no-open'], `Conflicting choices: chat and cv\n${UNEXPECTED_HINT}`],
+      [['--resume', '--select', '1'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', '--json'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--json', 'cv', '-s', 'linkedin'], `Conflicting choices: cv and linkedin\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', '--select', 'linkedin'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', 'extra'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', '--help'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', '--bogus'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      // An earlier unknown option or choice is still the one reported.
+      [['--bogus', '--cv', '--select', 'website'],
+        'Unknown option: --bogus\nRun "otekin --help" to see the options. To send text that starts with "-", put it after "--": otekin chat -- "--bogus"\n'],
+      [['--select', 'bogus', '--cv', '--select', 'website'], `Unknown choice: bogus\n${CHOICES_HINT}`],
+      [['--cv', '--select', 'bogus', '--select', 'website'], `Unknown choice: bogus\n${CHOICES_HINT}`],
+      // Under chat, a choice keeps its own message.
+      [['chat', '--cv', '--select', 'website'],
         '--cv does not combine with chat. Run "otekin chat" for chat, or "otekin --cv" without chat.\n']
     ];
     for (const [args, stderr] of cases) {
@@ -367,6 +389,19 @@ test('CLI keeps a single choice, chat --select chat and profile JSON with a vali
     assert.strictEqual(result.stderr, '');
   }
 
+  // Repeating the same choice, in any form, is not a conflict.
+  const cvLink = `${GREETING}\n${TAGLINE}\n\nLink: https://omertekin2002.github.io/resume\n`;
+  for (const args of [['cv', '--cv'], ['--resume', '--cv'], ['--select', 'cv', '--cv'], ['--select=resume', '-s', '3'],
+    ['--cv', '--select', 'cv']]) {
+    const result = await runCli(args.concat('--no-open', '--non-interactive'));
+    assert.strictEqual(result.code, 0, args.join(' '));
+    assert.strictEqual(result.stdout, cvLink, args.join(' '));
+    assert.strictEqual(result.stderr, '', args.join(' '));
+  }
+  const repeatedJson = await runCli(['cv', '--cv', '--json']);
+  assert.strictEqual(repeatedJson.code, 0);
+  assert.strictEqual(repeatedJson.stdout, profileJson.stdout);
+
   const website = await runCli(['--select', 'website', '--no-open']);
   assert.strictEqual(website.code, 0);
   assert.strictEqual(website.stdout, `${GREETING}\n${TAGLINE}\n\nLink: https://omertekin2002.github.io\n`);
@@ -377,6 +412,8 @@ test('CLI keeps a single choice, chat --select chat and profile JSON with a vali
   assert.strictEqual(selectChat.code, 1);
   assert.strictEqual(selectChat.stdout, `${GREETING}\n${TAGLINE}\n\n`);
   assert.match(selectChat.stderr, /^Interactive chat requires a terminal\./);
+  const selectChatTwice = await runCli(['--select', 'chat', '--select', 'chat']);
+  assert.deepStrictEqual(selectChatTwice, selectChat);
 
   const bodies = [];
   await withServer(async (request, response) => {
