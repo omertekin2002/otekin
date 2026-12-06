@@ -33,7 +33,7 @@ Type `/` to open the command picker. Use ↑/↓ to choose a command, Tab to com
 
 You can write your next draft while a reply is in progress. Pasted multiline text stays in the composer until you press Enter. The conversation and your previous prompts are saved, so the next full-screen or linear session picks up where you left off; ↑ recalls earlier prompts. Use `/clear` to forget them, or `--no-history` to keep a session off the record. See [Saved chat history](#saved-chat-history).
 
-Pipes, `TERM=dumb`, and `--non-interactive` use plain profile output; on a `TERM=dumb` terminal, `npx otekin chat` opens [linear chat](#linear-chat). Direct link commands, one-shot chat, and JSON output remain available without entering full-screen mode.
+Pipes, `TERM=dumb`, and `--non-interactive` use plain profile output; on a `TERM=dumb` terminal, `npx otekin chat` and `npx otekin --select chat` open [linear chat](#linear-chat). Direct link commands, one-shot chat, and JSON output remain available without entering full-screen mode.
 
 ## Install Pilcrow
 
@@ -144,7 +144,7 @@ For each question, linear chat prints one `Researching…` line, at most one `Wa
 - At a terminal, linear chat shares [saved chat history](#saved-chat-history) with the full-screen chat: the same file, so either one continues a conversation the other started. When there is one, a single line says so, `Continuing your saved conversation (3 questions). /last shows the latest reply; /clear forgets it; --no-history skips it.`, without printing the old replies again; `/last` prints the latest one. Follow-ups use the earlier turns as context, `/retry` can replace the last saved reply, and `/save` and `/copy` include saved replies with their source links and answer times. The conversation is saved after each completed reply, never after a failed or cancelled one; if saving fails, one line says `Could not save chat history (CODE). The chat still works.` Piped input never reads or writes saved history, so scripts stay reproducible.
 - `/clear` forgets the conversation, including a question still waiting for a reply, and deletes the saved history file; it prints `Conversation cleared`. While a reply is on the way, it cancels it first.
 - At a terminal, `/help`, `/last`, `/retry`, `/save`, `/copy` and `/clear` answer at once even while a reply is on the way; `/last` then prints the previous completed reply and `/copy` copies it, and both say so. The reply is still printed whole when it arrives. Piped lines always run in order, each after the previous reply.
-- On a terminal with `TERM=dumb`, `npx otekin chat` without a prompt opens linear chat automatically instead of the full-screen workspace.
+- On a terminal with `TERM=dumb`, `npx otekin chat` without a prompt opens linear chat automatically instead of the full-screen workspace, and so does `npx otekin --select chat`, after the profile.
 - Color is used only for the header and model name, and only on a color terminal without `NO_COLOR`.
 - `--json` is not supported with linear chat.
 

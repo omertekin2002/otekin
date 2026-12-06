@@ -1454,6 +1454,44 @@ test('CLI opens linear chat for a promptless chat on a TERM=dumb terminal', asyn
   });
 });
 
+test('CLI opens linear chat for --select chat on a TERM=dumb terminal, after the profile', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'otekin-select-linear-'));
+  const file = path.join(directory, 'state', 'history.json');
+  const bodies = [];
+  const tty = TTY_STDIN.concat(TTY_STDOUT);
+  try {
+    await withServer(linearGateway(bodies, (_body, number) => sourcedReply(number)), async (endpoint) => {
+      const env = { OTEKIN_CHAT_API_URL: endpoint, TERM: 'dumb', OTEKIN_HISTORY_FILE: file };
+      // --no-history and --reduced-motion apply as they do for `otekin chat`: nothing is saved.
+      for (const args of [['--select', 'chat', '--no-history', '--reduced-motion'], ['-s', 'chat', '--no-history']]) {
+        const result = await runCli(args, env, tty, 'Q1\n/exit\n');
+        assert.strictEqual(result.code, 0, args.join(' '));
+        assert(result.stdout.startsWith(`${GREETING}\n${TAGLINE}\n\notekin linear chat`), args.join(' '));
+        assert.match(result.stdout, /Answer \d \[1\]\./, args.join(' '));
+        assert.doesNotMatch(result.stdout, REDRAW, args.join(' '));
+        assert.strictEqual(result.stderr, '', args.join(' '));
+        assert.strictEqual(fs.existsSync(path.dirname(file)), false, args.join(' '));
+      }
+      assert.strictEqual(bodies.length, 2);
+
+      // Ending the input ends the chat too, and without --no-history it is saved like `otekin chat`.
+      const saved = await runCli(['--select', 'chat'], env, tty, 'Q3\n');
+      assert.strictEqual(saved.code, 0);
+      assert.match(saved.stdout, /Answer 3 \[1\]\./);
+      assert.deepStrictEqual(chatHistory.loadHistory(file).prompts, ['Q3']);
+
+      // --non-interactive keeps the "requires a terminal" error, as for `otekin chat --non-interactive`.
+      const refused = await runCli(['--select', 'chat', '--non-interactive'], env, tty, 'Q\n');
+      assert.strictEqual(refused.code, 1);
+      assert.strictEqual(refused.stdout, `${GREETING}\n${TAGLINE}\n\n`);
+      assert.match(refused.stderr, /^Interactive chat requires a terminal\./);
+      assert.strictEqual(bodies.length, 3);
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test('CLI rejects --linear with --json or without chat, sending nothing', async () => {
   await withServer((request, response) => {
     request.resume();
@@ -1832,7 +1870,7 @@ test('CLI help documents linear chat and its TERM=dumb behavior', async () => {
   const help = await runCli(['--help']);
   assert.match(help.stdout, /npx otekin chat --linear/);
   assert.match(help.stdout, /--linear\s+Chat line by line/);
-  assert.match(help.stdout, /TERM=dumb terminal opens it automatically/);
+  assert.match(help.stdout, /"otekin chat" or "otekin --select chat" on a TERM=dumb terminal opens it\s+automatically/);
   assert.match(help.stdout, /--no-history\s+Don't load or save chat history this run/);
   assert.match(help.stdout, /full-screen and linear chats save their conversation/);
   assert.match(help.stdout, /piped linear chat\) never read or\s+write it/);

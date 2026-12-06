@@ -119,7 +119,8 @@ conversation to a Markdown file, and /copy copies the latest reply (or saves it
 to a file when no clipboard works). /clear forgets the conversation. Ctrl+C
 cancels a reply; Ctrl+C or Ctrl+D when idle, /exit or /quit ends it. Piped
 linear chat exits with code 1 when any question failed, else 0. A promptless
-"otekin chat" on a TERM=dumb terminal opens it automatically.
+"otekin chat" or "otekin --select chat" on a TERM=dumb terminal opens it
+automatically.
 
 Reduced motion (--reduced-motion or OTEKIN_REDUCED_MOTION=1) keeps the full-screen
 workspace and one-shot chat still: the status shows "… <what is happening>" with
@@ -279,6 +280,16 @@ function isInteractiveAllowed(opts) {
   return Boolean(process.stdin.isTTY && outputTheme.interactive);
 }
 
+// Whether a promptless chat, from `otekin chat` or `--select chat`, opens linear chat on this terminal.
+function wantsLinearChat(opts) {
+  return prefersLinearChat({
+    stdinIsTTY: process.stdin.isTTY,
+    stdoutIsTTY: process.stdout.isTTY,
+    term: process.env.TERM,
+    nonInteractive: opts.nonInteractive
+  });
+}
+
 function printNonInteractive() {
   process.stdout.write('Links:\n');
   process.stdout.write(`- Website: ${LINKS.website}\n`);
@@ -307,6 +318,10 @@ async function handleChoice(choice, opts) {
   if (choice === 'exit') return;
 
   if (choice === 'chat') {
+    if (wantsLinearChat(opts)) {
+      await runLinearChat('', opts);
+      return;
+    }
     if (!isInteractiveAllowed(opts)) {
       process.stderr.write('Interactive chat requires a terminal. Use `otekin chat "your question"` for one-shot chat.\n');
       process.exitCode = 1;
@@ -638,12 +653,7 @@ async function main() {
       return;
     }
 
-    if (prefersLinearChat({
-      stdinIsTTY: process.stdin.isTTY,
-      stdoutIsTTY: process.stdout.isTTY,
-      term: process.env.TERM,
-      nonInteractive: opts.nonInteractive
-    })) {
+    if (wantsLinearChat(opts)) {
       await runLinearChat('', opts);
       return;
     }
