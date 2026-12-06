@@ -50,6 +50,8 @@ outside npx's cache. It reuses `uv` from PATH or a previous otekin installation.
 If uv is missing, it asks **Install uv? [y/N]** before downloading or running
 Astral's official uv 0.13.7 installer. Type `y` to install it into otekin's user
 data directory; Enter, `n`, or end-of-input cancels without installing anything.
+A relative `XDG_DATA_HOME` or `LOCALAPPDATA` is ignored, as the XDG spec requires;
+without any absolute home or data directory, uv must already be on PATH.
 Without an interactive terminal, or with `--non-interactive`, uv must already be
 installed; otherwise the command exits with manual installation instructions.
 uv downloads Python

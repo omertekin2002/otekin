@@ -111,6 +111,78 @@ test('Pilcrow bootstraps uv on Linux, macOS, and Windows without interpolating p
   }
 });
 
+// The uv executables tried before installing, and the directory handed to Astral's installer.
+async function uvLocations({ platform, home, env }) {
+  let installDirectory;
+  const f = fixture({ platform, available: 'missing', onBootstrap: (_command, _args, options) => {
+    installDirectory = options.env.UV_UNMANAGED_INSTALL;
+  } });
+  if (home !== undefined) f.deps.home = home;
+  Object.assign(f.deps.env, env);
+  await installPilcrow({}, f.deps);
+  const candidates = f.calls.filter((call) => call.args?.[0] === '--version' && !call.command.includes('pilcrow'))
+    .map((call) => call.command);
+  return { candidates, installDirectory };
+}
+
+test('Pilcrow keeps its own uv in an absolute data directory, ignoring relative XDG_DATA_HOME and LOCALAPPDATA', async () => {
+  const cases = [
+    // A relative variable is invalid, so the default under the home directory is used instead.
+    { platform: 'linux', home: '/home/u', env: { XDG_DATA_HOME: 'data' }, expected: '/home/u/.local/share/otekin/uv' },
+    { platform: 'linux', home: '/home/u', env: { XDG_DATA_HOME: './data' }, expected: '/home/u/.local/share/otekin/uv' },
+    { platform: 'linux', home: '/home/u', env: { XDG_DATA_HOME: '' }, expected: '/home/u/.local/share/otekin/uv' },
+    { platform: 'linux', home: '/home/u', env: { XDG_DATA_HOME: '/srv/data' }, expected: '/srv/data/otekin/uv' },
+    // An absolute XDG_DATA_HOME still works without a usable home directory.
+    { platform: 'linux', home: '', env: { XDG_DATA_HOME: '/srv/data' }, expected: '/srv/data/otekin/uv' },
+    { platform: 'win32', home: 'C:\\Users\\u', env: { LOCALAPPDATA: 'Local' }, expected: 'C:\\Users\\u\\AppData\\Local\\otekin\\uv' },
+    { platform: 'win32', home: 'C:\\Users\\u', env: { LOCALAPPDATA: 'D:Local' }, expected: 'C:\\Users\\u\\AppData\\Local\\otekin\\uv' },
+    { platform: 'win32', home: 'C:\\Users\\u', env: { LOCALAPPDATA: 'D:\\Data' }, expected: 'D:\\Data\\otekin\\uv' },
+    { platform: 'darwin', home: '/Users/u', env: { XDG_DATA_HOME: 'data' }, expected: '/Users/u/Library/Application Support/otekin/uv' }
+  ];
+  for (const { platform, home, env, expected } of cases) {
+    const paths = platform === 'win32' ? path.win32 : path.posix;
+    const { candidates, installDirectory } = await uvLocations({ platform, home, env });
+    const managedUv = paths.join(expected, platform === 'win32' ? 'uv.exe' : 'uv');
+    const label = `${platform} ${JSON.stringify(env)}`;
+    assert.strictEqual(installDirectory, expected, label);
+    assert.deepStrictEqual(candidates.slice(0, 2), ['uv', managedUv], label);
+    // After installing, only the managed uv is checked again.
+    assert.deepStrictEqual(candidates.slice(2), [managedUv], label);
+    for (const candidate of candidates.slice(1)) assert.ok(paths.isAbsolute(candidate), `${label}: ${candidate}`);
+  }
+});
+
+test('Pilcrow without an absolute data directory uses uv from PATH, or asks for a manual uv install', async () => {
+  const cases = [
+    { platform: 'linux', home: '', env: {} },
+    { platform: 'linux', home: 'home/u', env: { XDG_DATA_HOME: 'data' } },
+    { platform: 'darwin', home: '', env: {} },
+    { platform: 'win32', home: '', env: { LOCALAPPDATA: 'Local' } }
+  ];
+  for (const { platform, home, env } of cases) {
+    const label = `${platform} ${JSON.stringify({ home, ...env })}`;
+    const onPath = fixture({ platform });
+    onPath.deps.home = home;
+    Object.assign(onPath.deps.env, env);
+    await installPilcrow({}, onPath.deps);
+    assert.match(onPath.output(), /Pilcrow 0\.1\.1 is installed/, label);
+    assert.strictEqual(onPath.calls.find((call) => call.args?.includes('install')).command, 'uv', label);
+
+    for (const nonInteractive of [false, true]) {
+      const missing = fixture({ platform, available: 'missing' });
+      missing.deps.home = home;
+      Object.assign(missing.deps.env, env);
+      await assert.rejects(installPilcrow({ nonInteractive }, missing.deps), (error) =>
+        error instanceof Error && exitCodeOf(error) === undefined &&
+        /uv is not installed, and otekin found no absolute home or data directory/.test(error.message) &&
+        /https:\/\/docs\.astral\.sh\/uv\/getting-started\/installation\//.test(error.message), label);
+      // Only uv on PATH was looked for: nothing was confirmed, downloaded, installed or run.
+      assert.deepStrictEqual(missing.calls.map((call) => call.command), ['uv'], label);
+      assert.strictEqual(missing.output(), '', label);
+    }
+  }
+});
+
 test('Pilcrow leaves a missing uv uninstalled when confirmation is declined or unavailable', async () => {
   const declined = fixture({ available: 'missing' });
   declined.deps.confirm = async () => false;
