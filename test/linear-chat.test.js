@@ -299,6 +299,86 @@ test('linear chat piped input reports a wake-up failure without a /retry hint', 
   assert.strictEqual(s.err(), 'Chat error: Unable to wake chat service. Your question was not sent.\n');
 });
 
+test('linear chat reports whether any question failed when the session ends', async () => {
+  // Every question answered.
+  const answered = session(async (_messages, _opts, number) => ({ message: `Answer ${number}.` }));
+  answered.send('Q1\nQ2\n');
+  answered.input.end();
+  assert.deepStrictEqual(await answered.chat.finished, { failed: false, interactive: false });
+
+  // Every question failed: one at the wake-up check, one in the chat request.
+  let wakes = 0;
+  const allFailed = session(async () => { throw new Error('Chat service is busy.'); }, {
+    ensureChatServiceAwake: async () => {
+      wakes += 1;
+      if (wakes === 1) throw new Error('Unable to wake chat service.');
+      return { ok: true };
+    }
+  });
+  allFailed.send('Q1\nQ2\n');
+  allFailed.input.end();
+  assert.deepStrictEqual(await allFailed.chat.finished, { failed: true, interactive: false });
+  assert.strictEqual(allFailed.err().split('Chat error:').length - 1, 2);
+
+  // A failure counts even when a later question, or /retry, is answered.
+  for (const lines of ['Q1\nQ2\n', 'Q1\n/retry\n']) {
+    const mixed = session(async (_messages, _opts, number) => {
+      if (number === 1) throw new Error('Chat service is busy.');
+      return { message: `Answer ${number}.` };
+    });
+    mixed.send(lines);
+    mixed.input.end();
+    assert.deepStrictEqual(await mixed.chat.finished, { failed: true, interactive: false }, lines);
+    assert.match(mixed.out(), /Answer 2\./, lines);
+  }
+
+  // /exit ends the session with the outcome so far.
+  const exited = session(async () => { throw new Error('Chat service is busy.'); });
+  exited.send('Q1\n/exit\n');
+  assert.deepStrictEqual(await exited.chat.finished, { failed: true, interactive: false });
+});
+
+test('linear chat counts a question whose request could not be prepared as failed', async () => {
+  const s = session(async () => ({ message: 'Unused.' }), {
+    services: {
+      prepareRequestMessages: () => { throw new Error('Message is too long.'); },
+      assistantMessageFromResponse,
+      ensureChatServiceAwake: async () => ({ ok: true }),
+      requestChat: async () => ({ message: 'Unused.' })
+    }
+  });
+  s.send('Q1\n');
+  s.input.end();
+  assert.deepStrictEqual(await s.chat.finished, { failed: true, interactive: false });
+  assert.strictEqual(s.err(), 'Chat error: Message is too long.\n');
+});
+
+test('linear chat does not count a cancelled reply as a failure', async () => {
+  for (const interactive of [false, true]) {
+    const late = deferred();
+    const s = session(async (_messages, _opts, number) => (number === 1 ? late.promise : { message: 'Second answer.' }),
+      { start: { interactive } });
+    s.send('Q1\n');
+    await tick(5);
+    s.chat.interrupt();
+    late.resolve({ message: 'Late.' });
+    s.send('Q2\n');
+    s.input.end();
+    assert.deepStrictEqual(await s.chat.finished, { failed: false, interactive }, String(interactive));
+    assert.strictEqual(s.err(), '');
+    assert.match(s.out(), /Cancelled\./);
+  }
+});
+
+test('linear chat at a terminal reports a failure as interactive, for the caller to leave the exit code alone', async () => {
+  const s = session(async () => { throw new Error('Chat service is busy.'); }, { start: { interactive: true } });
+  s.send('Q1\n');
+  await s.idle(2);
+  s.chat.interrupt();
+  assert.deepStrictEqual(await s.chat.finished, { failed: true, interactive: true });
+  assert.match(s.err(), /Type \/retry to send it again\.\n$/);
+});
+
 test('linear chat cancelling during the wake-up check prints no error and sends nothing', async () => {
   const wake = deferred();
   const s = session(async () => ({ message: 'Unused.' }), {
