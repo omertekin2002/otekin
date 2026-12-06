@@ -1980,3 +1980,49 @@ test('CLI linear chat with piped input exits 0 when the reader of its replies cl
     }
   });
 });
+
+test('CLI linear chat with piped input keeps exit code 1 when stdout closes after a question failed', async () => {
+  await withServer(linearGateway([], (_body, number) => number === 1
+    ? { status: 502, body: { error: 'provider detail', code: 'generation_unavailable' } }
+    : { events: [{ type: 'done', message: LARGE_REPLY, model: 'fixture-model' }] }
+  ), async (endpoint) => {
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [CLI, 'chat', '--linear'], {
+        cwd: ROOT,
+        env: cliEnv({ OTEKIN_CHAT_API_URL: endpoint }),
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+      const stderr = [];
+      let triggered = false;
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('CLI did not exit after its stdout closed'));
+      }, 5000);
+      child.stdout.on('data', () => {});
+      child.stderr.on('data', (chunk) => {
+        stderr.push(chunk);
+        if (!triggered && Buffer.concat(stderr).toString('utf8').includes('Chat error:')) {
+          triggered = true;
+          // Close stdout while stdin stays open so the session exits via onStdoutError, not EOF.
+          child.stdout.destroy();
+          child.stdin.write('Q2\n');
+        }
+      });
+      child.stdin.on('error', () => {});
+      child.once('error', (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.once('exit', () => child.stdin.destroy());
+      child.once('close', (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, stderr: Buffer.concat(stderr).toString('utf8') });
+      });
+      child.stdin.write('Q1\n');
+    });
+    assert.match(result.stderr, /^Chat error: Chat generation is temporarily unavailable\./);
+    assert.doesNotMatch(result.stderr, /EPIPE|ENOTCONN|ECONNRESET|ERR_STREAM_DESTROYED/);
+    assert.strictEqual(result.code, 1);
+    assert.strictEqual(result.signal, null);
+  });
+});

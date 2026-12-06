@@ -206,6 +206,48 @@ test('ensureChatServiceAwake starts no connection retry past its window when eac
   assert.deepStrictEqual(lookupsAt, [0, 90]);
 });
 
+test('ensureChatServiceAwake starts no connection retry when a late timer wakes past its window', async () => {
+  const clock = mock.timers;
+  clock.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const lookup = dns.lookup;
+  /** @type {number[]} */
+  const lookupsAt = [];
+  /** @type {any} */ (dns).lookup = (hostname, options, callback) => {
+    const done = typeof options === 'function' ? options : callback;
+    lookupsAt.push(Date.now());
+    process.nextTick(done, Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }));
+  };
+  let error;
+  try {
+    let settled = false;
+    const wake = rejection(ensureChatServiceAwake({
+      endpoint: 'http://otekin-chat.invalid/v1/chat'
+    })).then((value) => {
+      settled = true;
+      return value;
+    });
+    for (let turns = 0; turns < 5 && !settled; turns += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.deepStrictEqual(lookupsAt, [0]);
+    assert.strictEqual(settled, false);
+    // Simulate a stalled timer firing after the 5 s connection window has elapsed.
+    clock.setTime(6000);
+    clock.tick(1000);
+    for (let turns = 0; turns < 5 && !settled; turns += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.strictEqual(settled, true, 'wake did not settle after late timer');
+    error = await wake;
+  } finally {
+    dns.lookup = lookup;
+    clock.reset();
+  }
+  assert.strictEqual(error.message, 'Unable to reach chat service.');
+  assert.strictEqual(error.connectionFailed, true);
+  assert.deepStrictEqual(lookupsAt, [0]);
+});
+
 test('ensureChatServiceAwake recovers when the connection comes back within its attempts', async () => {
   let requests = 0;
   await withServer((request, response) => {

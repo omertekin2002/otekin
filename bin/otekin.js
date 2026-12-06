@@ -520,23 +520,25 @@ async function runStatusCheck(opts) {
 // script can tell; at a terminal a person saw the error and could /retry, so the exit code stays 0.
 // /save and the /copy fallback write to the current directory.
 async function runLinearChat(firstPrompt, opts) {
+  const interactive = Boolean(process.stdin.isTTY);
   const session = startLinearChat({
     input: process.stdin,
     output: process.stdout,
     error: process.stderr,
     services: { prepareRequestMessages, ensureChatServiceAwake, requestChat, assistantMessageFromResponse },
     firstPrompt,
+    interactive,
     saveDirectory: process.cwd(),
     copy: (text) => copyToClipboard(text),
     historyFile: historyFileFor(opts),
-    historyStore: chatHistory
+    historyStore: chatHistory,
+    // Set only a failure code, never reset one, as soon as a piped question fails so an early stdout close keeps it.
+    onQuestionError: interactive ? undefined : () => { process.exitCode = 1; }
   });
   const onInterrupt = () => session.interrupt();
   process.on('SIGINT', onInterrupt);
   try {
-    const outcome = await session.finished;
-    // Sets only a failure code, never resets one: a run that is fine leaves the exit code as it was.
-    if (outcome.failed && !outcome.interactive) process.exitCode = 1;
+    await session.finished;
   } finally {
     process.removeListener('SIGINT', onInterrupt);
   }
