@@ -25,6 +25,7 @@ const REDRAW = /\u001b\[[0-9;?]*[A-HJK]|\u001b\[\?1049|\r/;
 
 // `nodeArgs` such as `-r <preload>` go before the CLI; an `undefined` env value unsets it.
 // `input` is written to the CLI's stdin before it is closed. `cwd` defaults to the repository.
+// The run fails after `timeoutMs`.
 function cliEnv(env) {
   const childEnv = Object.assign({}, process.env, {
     OTEKIN_CHAT_API_URL: 'http://127.0.0.1:1/v1/chat',
@@ -36,7 +37,7 @@ function cliEnv(env) {
   return childEnv;
 }
 
-function runCli(args, env, nodeArgs, input, cwd = ROOT) {
+function runCli(args, env, nodeArgs, input, cwd = ROOT, timeoutMs = 5000) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, (nodeArgs || []).concat(CLI, args), {
       cwd,
@@ -48,7 +49,7 @@ function runCli(args, env, nodeArgs, input, cwd = ROOT) {
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`CLI timed out: ${args.join(' ')}`));
-    }, 5000);
+    }, timeoutMs);
 
     child.stdout.on('data', (chunk) => stdout.push(chunk));
     child.stderr.on('data', (chunk) => stderr.push(chunk));
@@ -157,6 +158,30 @@ test('CLI help and version include chat without changing version behavior', asyn
   assert.strictEqual(version.code, 0);
   assert.strictEqual(version.stdout, `${pkg.version}\n`);
   assert.strictEqual(version.stderr, '');
+});
+
+test('CLI help starts every description in a two-column section at one column', async () => {
+  const help = await runCli(['--help']);
+  assert.strictEqual(help.code, 0);
+  const lines = help.stdout.split('\n');
+  for (const heading of ['Options:', 'Interactive terminal (Node.js 22+):', 'Environment:']) {
+    const start = lines.indexOf(heading);
+    assert.notStrictEqual(start, -1, `missing section ${heading}`);
+    const columns = new Map();
+    for (const line of lines.slice(start + 1)) {
+      if (line === '') break;
+      // A row is "  <key>  <description>"; a deeper-indented line continues the description above.
+      const row = /^ {2}\S(?:.*?\S)? {2,}(?=\S)/.exec(line);
+      const continuation = /^ {3,}(?=\S)/.exec(line);
+      const match = row || continuation;
+      assert.ok(match, `${heading} has a line with no description column: ${JSON.stringify(line)}`);
+      columns.set(line, match[0].length);
+    }
+    assert.ok(columns.size > 1, `${heading} has fewer than two rows`);
+    const distinct = new Set(columns.values());
+    assert.strictEqual(distinct.size, 1,
+      `${heading} descriptions start at different columns:\n${[...columns].map(([line, column]) => `${column + 1}: ${line}`).join('\n')}`);
+  }
 });
 
 test('Pilcrow CLI dispatches installation and upgrade without entering chat', async () => {
@@ -305,6 +330,28 @@ test('CLI rejects extra words, unknown choices and conflicting selections withou
       [['chat', 'hi', '--resume'],
         '--resume does not combine with chat. Run "otekin chat" for chat, or "otekin --resume" without chat.\n'],
       [['chat', '--json', 'hi', '--cv'],
+        '--cv does not combine with chat. Run "otekin chat" for chat, or "otekin --cv" without chat.\n'],
+      // Two different choices are refused, naming both in the order given, instead of the last one winning.
+      [['--cv', '--select', 'website', '--no-open'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['cv', '--select', 'website', '--no-open'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['website', '--cv', '--no-open'], `Conflicting choices: website and cv\n${UNEXPECTED_HINT}`],
+      [['--select', 'linkedin', '--select', 'cv', '--no-open'], `Conflicting choices: linkedin and cv\n${UNEXPECTED_HINT}`],
+      [['--select=cv', '-s', 'website', '--no-open'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--select', 'chat', '--cv', '--no-open'], `Conflicting choices: chat and cv\n${UNEXPECTED_HINT}`],
+      [['--resume', '--select', '1'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', '--json'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--json', 'cv', '-s', 'linkedin'], `Conflicting choices: cv and linkedin\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', '--select', 'linkedin'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', 'extra'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', '--help'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      [['--cv', '--select', 'website', '--bogus'], `Conflicting choices: cv and website\n${UNEXPECTED_HINT}`],
+      // An earlier unknown option or choice is still the one reported.
+      [['--bogus', '--cv', '--select', 'website'],
+        'Unknown option: --bogus\nRun "otekin --help" to see the options. To send text that starts with "-", put it after "--": otekin chat -- "--bogus"\n'],
+      [['--select', 'bogus', '--cv', '--select', 'website'], `Unknown choice: bogus\n${CHOICES_HINT}`],
+      [['--cv', '--select', 'bogus', '--select', 'website'], `Unknown choice: bogus\n${CHOICES_HINT}`],
+      // Under chat, a choice keeps its own message.
+      [['chat', '--cv', '--select', 'website'],
         '--cv does not combine with chat. Run "otekin chat" for chat, or "otekin --cv" without chat.\n']
     ];
     for (const [args, stderr] of cases) {
@@ -342,6 +389,19 @@ test('CLI keeps a single choice, chat --select chat and profile JSON with a vali
     assert.strictEqual(result.stderr, '');
   }
 
+  // Repeating the same choice, in any form, is not a conflict.
+  const cvLink = `${GREETING}\n${TAGLINE}\n\nLink: https://omertekin2002.github.io/resume\n`;
+  for (const args of [['cv', '--cv'], ['--resume', '--cv'], ['--select', 'cv', '--cv'], ['--select=resume', '-s', '3'],
+    ['--cv', '--select', 'cv']]) {
+    const result = await runCli(args.concat('--no-open', '--non-interactive'));
+    assert.strictEqual(result.code, 0, args.join(' '));
+    assert.strictEqual(result.stdout, cvLink, args.join(' '));
+    assert.strictEqual(result.stderr, '', args.join(' '));
+  }
+  const repeatedJson = await runCli(['cv', '--cv', '--json']);
+  assert.strictEqual(repeatedJson.code, 0);
+  assert.strictEqual(repeatedJson.stdout, profileJson.stdout);
+
   const website = await runCli(['--select', 'website', '--no-open']);
   assert.strictEqual(website.code, 0);
   assert.strictEqual(website.stdout, `${GREETING}\n${TAGLINE}\n\nLink: https://omertekin2002.github.io\n`);
@@ -352,6 +412,8 @@ test('CLI keeps a single choice, chat --select chat and profile JSON with a vali
   assert.strictEqual(selectChat.code, 1);
   assert.strictEqual(selectChat.stdout, `${GREETING}\n${TAGLINE}\n\n`);
   assert.match(selectChat.stderr, /^Interactive chat requires a terminal\./);
+  const selectChatTwice = await runCli(['--select', 'chat', '--select', 'chat']);
+  assert.deepStrictEqual(selectChatTwice, selectChat);
 
   const bodies = [];
   await withServer(async (request, response) => {
@@ -566,9 +628,40 @@ test('CLI rejects --select without a value', async () => {
     assert.match(result.stderr, /Usage:/);
   }
 
-  const valid = await runCli(['--select=linkedin', '--no-open']);
-  assert.strictEqual(valid.code, 0);
-  assert.match(valid.stdout, /Link: https:\/\/www\.linkedin\.com/);
+  // An option-shaped word after --select is a missing value, not an unknown choice,
+  // even when a valid choice follows it.
+  for (const args of [
+    ['--select', '--help'],
+    ['-s', '--no-open'],
+    ['--select', '--cv'],
+    ['--select', '-x'],
+    ['chat', '--select', '--linear'],
+    ['--select', '--no-open', 'cv']
+  ]) {
+    const result = await runCli(args);
+    assert.strictEqual(result.code, 1, args.join(' '));
+    assert.strictEqual(result.stdout, '', args.join(' '));
+    assert.match(result.stderr, /^Missing value for --select\n/, args.join(' '));
+    assert.match(result.stderr, /Usage:/, args.join(' '));
+    assert.doesNotMatch(result.stderr, /Unknown choice/, args.join(' '));
+  }
+
+  // The explicit = form still treats the word as the value the user gave.
+  const explicit = await runCli(['--select=--help']);
+  assert.strictEqual(explicit.code, 1);
+  assert.strictEqual(explicit.stdout, '');
+  assert.match(explicit.stderr, /^Unknown choice: --help\n/);
+
+  // An earlier error still wins over a later missing value.
+  const unknownFirst = await runCli(['--bogus', '--select', '--help']);
+  assert.strictEqual(unknownFirst.code, 1);
+  assert.match(unknownFirst.stderr, /^Unknown option: --bogus\n/);
+
+  for (const args of [['--select=linkedin', '--no-open'], ['--select', 'cv', '--no-open'], ['-s', 'website', '--no-open']]) {
+    const valid = await runCli(args);
+    assert.strictEqual(valid.code, 0, args.join(' '));
+    assert.match(valid.stdout, /Link: https:\/\//, args.join(' '));
+  }
 });
 
 test('CLI one-shot --json preserves the complete gateway response', async () => {
@@ -798,6 +891,38 @@ test('CLI does not send conversation data when the health check fails', async ()
     response.writeHead(500, { 'Content-Type': 'application/json' });
     response.end(JSON.stringify({ error: 'unavailable' }));
   });
+});
+
+// How long one refused connection to `port` takes to fail here: at once on Linux and macOS, but
+// about 2 s on Windows, which retries a refused SYN. Timing bounds add it once per attempt.
+function refusedConnectMs(port) {
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.once('error', () => resolve(Date.now() - startedAt));
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(Date.now() - startedAt);
+    });
+  });
+}
+
+test('CLI says it cannot reach the chat service within seconds when the readiness check is refused', async () => {
+  let refused = 0;
+  await withTcpServer(() => {}, async (port) => { refused = port; });
+  const connectMs = await refusedConnectMs(refused);
+  const limitMs = 10000 + 3 * connectMs;
+  for (const args of [['chat', 'hi'], ['--json', 'chat', 'hi']]) {
+    const startedAt = Date.now();
+    // Three refused readiness checks, 1 s then 2 s apart; the old wake-up budget was 2 minutes.
+    const result = await runCli(args, { OTEKIN_CHAT_API_URL: `http://127.0.0.1:${refused}/chat` },
+      [], '', ROOT, limitMs + 5000);
+    const elapsedMs = Date.now() - startedAt;
+    assert.ok(elapsedMs < limitMs, `took ${elapsedMs} ms (one refused connect: ${connectMs} ms)`);
+    assert.strictEqual(result.code, 1, args.join(' '));
+    assert.strictEqual(result.stdout, '');
+    assert.strictEqual(result.stderr, 'Chat error: Unable to reach chat service. Your question was not sent.\n');
+  }
 });
 
 test('CLI rejects promptless non-TTY and promptless JSON chat locally', async () => {
@@ -1192,7 +1317,8 @@ test('CLI linear chat says a question was not sent when the health check fails, 
   const bodies = [];
   await withServer(linearGateway(bodies, (_body, number) => sourcedReply(number)), async (endpoint, fixture) => {
     const result = await runCli(['chat', '--linear'], { OTEKIN_CHAT_API_URL: endpoint }, [], 'Q1\nQ2\n');
-    assert.strictEqual(result.code, 0);
+    // Both questions failed, so a script sees exit code 1.
+    assert.strictEqual(result.code, 1);
     // Piped questions run in order, so there is no /retry hint.
     assert.strictEqual(result.stderr,
       'Chat error: Chat service health check failed (HTTP 500). Your question was not sent.\n'.repeat(2));
@@ -1211,7 +1337,8 @@ test('CLI linear chat reports a gateway error and keeps going with the previous 
     ? { status: 502, body: { error: 'secret provider detail', code: 'generation_unavailable' } }
     : sourcedReply(number)), async (endpoint) => {
     const result = await runCli(['chat', '--linear'], { OTEKIN_CHAT_API_URL: endpoint }, [], 'Q1\nQ2\nQ3\n');
-    assert.strictEqual(result.code, 0);
+    // Q2 failed, so the run exits 1 although Q3 was answered.
+    assert.strictEqual(result.code, 1);
     // Piped questions run in order, so there is no /retry hint.
     assert.strictEqual(result.stderr,
       'Chat error: Chat generation is temporarily unavailable. Try again later. (Request ID: linear-req-7) ' +
@@ -1220,6 +1347,59 @@ test('CLI linear chat reports a gateway error and keeps going with the previous 
     assert.deepStrictEqual(bodies[2].messages.map((message) => message.content.split('\n')[0]), ['Q1', 'Answer 1 [1].', 'Q3']);
     assert.match(result.stdout, /Answer 3 \[1\]\./);
   });
+});
+
+test('CLI piped linear chat exits 1 when any question failed and 0 when every question was answered', async () => {
+  let refused = 0;
+  await withTcpServer(() => {}, async (port) => { refused = port; });
+  const down = { OTEKIN_CHAT_API_URL: `http://127.0.0.1:${refused}/chat` };
+  const unreachable = 'Chat error: Unable to reach chat service. Your question was not sent.\n';
+  // Nothing answers: every question fails, whether piped or given as the prompt with empty stdin.
+  for (const { args, input, errors } of [
+    { args: ['chat', '--linear'], input: 'q1\nq2\n', errors: 2 },
+    { args: ['chat', '--linear', 'q1'], input: '', errors: 1 }
+  ]) {
+    const result = await runCli(args, down, [], input, ROOT, 30000);
+    assert.strictEqual(result.code, 1, args.join(' '));
+    assert.strictEqual(result.stderr, unreachable.repeat(errors), args.join(' '));
+  }
+  // A question that can't be prepared, because it is over the length limit, is never sent and also fails.
+  const tooLong = await runCli(['chat', '--linear'], down, [], `${'x'.repeat(4001)}\n`);
+  assert.strictEqual(tooLong.code, 1);
+  assert.strictEqual(tooLong.stderr, 'Chat error: Chat prompt cannot exceed 4000 characters.\n');
+
+  const bodies = [];
+  await withServer(linearGateway(bodies, (_body, number) => number === 1
+    ? { status: 502, body: { error: 'provider detail', code: 'generation_unavailable' } }
+    : sourcedReply(number)), async (endpoint) => {
+    // The first question fails and the second is answered: its answer is on stdout, and the run exits 1.
+    const mixed = await runCli(['chat', '--linear'], { OTEKIN_CHAT_API_URL: endpoint }, [], 'q1\nq2\n');
+    assert.strictEqual(mixed.code, 1);
+    assert.match(mixed.stderr, /^Chat error: Chat generation is temporarily unavailable\./);
+    assert.match(mixed.stdout, /Answer 2 \[1\]\./);
+    // /retry answers the failed question, and the run still exits 1.
+    bodies.length = 0;
+    const retried = await runCli(['chat', '--linear'], { OTEKIN_CHAT_API_URL: endpoint }, [], 'q1\n/retry\n');
+    assert.strictEqual(retried.code, 1);
+    assert.match(retried.stdout, /Answer 2 \[1\]\./);
+  });
+
+  await withServer(linearGateway([], (_body, number) => sourcedReply(number)), async (endpoint) => {
+    for (const { args, input } of [{ args: ['chat', '--linear'], input: 'q1\nq2\n' }, { args: ['chat', '--linear', 'q1'], input: '' }]) {
+      const result = await runCli(args, { OTEKIN_CHAT_API_URL: endpoint }, [], input);
+      assert.strictEqual(result.code, 0, args.join(' '));
+      assert.strictEqual(result.stderr, '', args.join(' '));
+    }
+  });
+});
+
+test('CLI linear chat at a terminal exits 0 after a failed question', async () => {
+  let refused = 0;
+  await withTcpServer(() => {}, async (port) => { refused = port; });
+  const result = await runCli(['chat', '--linear', '--no-history'], { OTEKIN_CHAT_API_URL: `http://127.0.0.1:${refused}/chat` },
+    TTY_STDIN, 'q1\n/exit\n', ROOT, 30000);
+  assert.strictEqual(result.code, 0);
+  assert.strictEqual(result.stderr, 'Chat error: Unable to reach chat service. Your question was not sent. Type /retry to send it again.\n');
 });
 
 test('CLI linear chat /save writes to the current directory and /retry replaces the saved answer', async () => {
@@ -1272,6 +1452,44 @@ test('CLI opens linear chat for a promptless chat on a TERM=dumb terminal', asyn
     }
     assert.strictEqual(bodies.length, 1);
   });
+});
+
+test('CLI opens linear chat for --select chat on a TERM=dumb terminal, after the profile', async () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'otekin-select-linear-'));
+  const file = path.join(directory, 'state', 'history.json');
+  const bodies = [];
+  const tty = TTY_STDIN.concat(TTY_STDOUT);
+  try {
+    await withServer(linearGateway(bodies, (_body, number) => sourcedReply(number)), async (endpoint) => {
+      const env = { OTEKIN_CHAT_API_URL: endpoint, TERM: 'dumb', OTEKIN_HISTORY_FILE: file };
+      // --no-history and --reduced-motion apply as they do for `otekin chat`: nothing is saved.
+      for (const args of [['--select', 'chat', '--no-history', '--reduced-motion'], ['-s', 'chat', '--no-history']]) {
+        const result = await runCli(args, env, tty, 'Q1\n/exit\n');
+        assert.strictEqual(result.code, 0, args.join(' '));
+        assert(result.stdout.startsWith(`${GREETING}\n${TAGLINE}\n\notekin linear chat`), args.join(' '));
+        assert.match(result.stdout, /Answer \d \[1\]\./, args.join(' '));
+        assert.doesNotMatch(result.stdout, REDRAW, args.join(' '));
+        assert.strictEqual(result.stderr, '', args.join(' '));
+        assert.strictEqual(fs.existsSync(path.dirname(file)), false, args.join(' '));
+      }
+      assert.strictEqual(bodies.length, 2);
+
+      // Ending the input ends the chat too, and without --no-history it is saved like `otekin chat`.
+      const saved = await runCli(['--select', 'chat'], env, tty, 'Q3\n');
+      assert.strictEqual(saved.code, 0);
+      assert.match(saved.stdout, /Answer 3 \[1\]\./);
+      assert.deepStrictEqual(chatHistory.loadHistory(file).prompts, ['Q3']);
+
+      // --non-interactive keeps the "requires a terminal" error, as for `otekin chat --non-interactive`.
+      const refused = await runCli(['--select', 'chat', '--non-interactive'], env, tty, 'Q\n');
+      assert.strictEqual(refused.code, 1);
+      assert.strictEqual(refused.stdout, `${GREETING}\n${TAGLINE}\n\n`);
+      assert.match(refused.stderr, /^Interactive chat requires a terminal\./);
+      assert.strictEqual(bodies.length, 3);
+    });
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test('CLI rejects --linear with --json or without chat, sending nothing', async () => {
@@ -1652,7 +1870,7 @@ test('CLI help documents linear chat and its TERM=dumb behavior', async () => {
   const help = await runCli(['--help']);
   assert.match(help.stdout, /npx otekin chat --linear/);
   assert.match(help.stdout, /--linear\s+Chat line by line/);
-  assert.match(help.stdout, /TERM=dumb terminal opens it automatically/);
+  assert.match(help.stdout, /"otekin chat" or "otekin --select chat" on a TERM=dumb terminal opens it\s+automatically/);
   assert.match(help.stdout, /--no-history\s+Don't load or save chat history this run/);
   assert.match(help.stdout, /full-screen and linear chats save their conversation/);
   assert.match(help.stdout, /piped linear chat\) never read or\s+write it/);
@@ -1760,5 +1978,51 @@ test('CLI linear chat with piped input exits 0 when the reader of its replies cl
       assert.strictEqual(result.stderr, '', String(input));
       assert.strictEqual(result.code, 0, String(input));
     }
+  });
+});
+
+test('CLI linear chat with piped input keeps exit code 1 when stdout closes after a question failed', async () => {
+  await withServer(linearGateway([], (_body, number) => number === 1
+    ? { status: 502, body: { error: 'provider detail', code: 'generation_unavailable' } }
+    : { events: [{ type: 'done', message: LARGE_REPLY, model: 'fixture-model' }] }
+  ), async (endpoint) => {
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [CLI, 'chat', '--linear'], {
+        cwd: ROOT,
+        env: cliEnv({ OTEKIN_CHAT_API_URL: endpoint }),
+        stdio: ['pipe', 'pipe', 'pipe']
+      });
+      const stderr = [];
+      let triggered = false;
+      const timer = setTimeout(() => {
+        child.kill();
+        reject(new Error('CLI did not exit after its stdout closed'));
+      }, 5000);
+      child.stdout.on('data', () => {});
+      child.stderr.on('data', (chunk) => {
+        stderr.push(chunk);
+        if (!triggered && Buffer.concat(stderr).toString('utf8').includes('Chat error:')) {
+          triggered = true;
+          // Close stdout while stdin stays open so the session exits via onStdoutError, not EOF.
+          child.stdout.destroy();
+          child.stdin.write('Q2\n');
+        }
+      });
+      child.stdin.on('error', () => {});
+      child.once('error', (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.once('exit', () => child.stdin.destroy());
+      child.once('close', (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, stderr: Buffer.concat(stderr).toString('utf8') });
+      });
+      child.stdin.write('Q1\n');
+    });
+    assert.match(result.stderr, /^Chat error: Chat generation is temporarily unavailable\./);
+    assert.doesNotMatch(result.stderr, /EPIPE|ENOTCONN|ECONNRESET|ERR_STREAM_DESTROYED/);
+    assert.strictEqual(result.code, 1);
+    assert.strictEqual(result.signal, null);
   });
 });

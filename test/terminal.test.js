@@ -3,7 +3,7 @@
 const assert = require('assert');
 const {
   PROGRESS_FRAMES, cleanText, createTheme, clipLine, createActivityDisplay, reducedMotionFor, startProgress,
-  stringifyJsonForOutput
+  stringifyJsonForOutput, isClosedStdoutError, CLOSED_STDOUT_CODES
 } = require('../lib/terminal');
 
 test('terminal styling respects pipes, NO_COLOR, and dumb terminals', () => {
@@ -233,4 +233,18 @@ test('chatFailureStage reads a chat request that never connected as not sent', (
   assert.strictEqual(chatFailureStage(notSent, 'readiness'), 'readiness');
   assert.strictEqual(chatFailureStage(notSent, null), null);
   assert.strictEqual(chatFailureStage(new Error('x'), 'readiness'), 'readiness');
+});
+
+test('isClosedStdoutError counts only the codes a gone stdout reader reports', () => {
+  const withCode = code => Object.assign(new Error(`write ${code}`), { code });
+  // ENOTCONN is what macOS reports for a socket stdout (child_process stdio 'pipe') whose peer closed.
+  for (const code of ['EPIPE', 'EOF', 'ERR_STREAM_DESTROYED', 'ENOTCONN', 'ECONNRESET']) {
+    assert.strictEqual(isClosedStdoutError(withCode(code)), true, code);
+    assert.ok(CLOSED_STDOUT_CODES.has(code), code);
+  }
+  assert.strictEqual(CLOSED_STDOUT_CODES.size, 5);
+  // Real write failures still propagate.
+  for (const code of ['EACCES', 'ENOSPC', 'EIO', 'enotconn']) assert.strictEqual(isClosedStdoutError(withCode(code)), false, code);
+  assert.strictEqual(isClosedStdoutError(new Error('no code')), false);
+  for (const error of [null, undefined, '', 0]) assert.strictEqual(isClosedStdoutError(error), false);
 });

@@ -17,7 +17,7 @@ const chatHistory = require('../lib/chat-history');
 const { historyFileFor } = chatHistory;
 const {
   cleanText, chatErrorMessage, chatFailureStage, safeRequestId, createTheme, startProgress, createActivityDisplay, reducedMotionFor,
-  stringifyJsonForOutput
+  stringifyJsonForOutput, isClosedStdoutError
 } = require('../lib/terminal');
 const { createStreamPreview } = require('../lib/stream-preview');
 const profile = require('../lib/profile');
@@ -79,26 +79,26 @@ Examples:
   npx otekin --select chat
 
 Interactive terminal (Node.js 22+):
-  Enter                    Send a message
+  Enter                     Send a message
   Ctrl+J, Alt+Enter         Insert a newline (Shift+Enter where supported)
-  Tab                      Focus navigation / complete a slash command
-  Page Up / Page Down      Scroll the conversation
-  Esc                      Cancel the current request
-  Ctrl+C                   Cancel a request, or exit when idle
-  /help                    Show all keyboard shortcuts
-  /profile                 About Ömer
+  Tab                       Focus navigation / complete a slash command
+  Page Up / Page Down       Scroll the conversation
+  Esc                       Cancel the current request
+  Ctrl+C                    Cancel a request, or exit when idle
+  /help                     Show all keyboard shortcuts
+  /profile                  About Ömer
   /website, /linkedin, /cv  Open profile links
-  /retry                   Send your last message again
-  /save                    Save the conversation as a Markdown file
-  /copy                    Copy the latest reply and its sources to the clipboard
-                           (saved as a Markdown file when no clipboard works)
-  /sources                 Show the full titles and links of a reply's sources
-  /clear                   Clear the conversation and delete saved history
-  /exit, /quit             End the chat session
-  //text                   Send a message that starts with /
+  /retry                    Send your last message again
+  /save                     Save the conversation as a Markdown file
+  /copy                     Copy the latest reply and its sources to the clipboard
+                            (saved as a Markdown file when no clipboard works)
+  /sources                  Show the full titles and links of a reply's sources
+  /clear                    Clear the conversation and delete saved history
+  /exit, /quit              End the chat session
+  //text                    Send a message that starts with /
 
 Environment:
-  NO_COLOR                Disable terminal colors
+  NO_COLOR                 Disable terminal colors
   OTEKIN_CHAT_API_URL      Override the HTTP(S) chat endpoint (no API key required)
   OTEKIN_CHAT_HEALTH_URL   Override its HTTP(S) health endpoint (defaults to /healthz)
   OTEKIN_NO_HISTORY=1      Never load or save chat history
@@ -117,8 +117,10 @@ their URLs. It never redraws or animates. /last prints the latest reply again,
 without the network. /retry sends the last message again, /save writes the
 conversation to a Markdown file, and /copy copies the latest reply (or saves it
 to a file when no clipboard works). /clear forgets the conversation. Ctrl+C
-cancels a reply; Ctrl+C or Ctrl+D when idle, /exit or /quit ends it. A
-promptless "otekin chat" on a TERM=dumb terminal opens it automatically.
+cancels a reply; Ctrl+C or Ctrl+D when idle, /exit or /quit ends it. Piped
+linear chat exits with code 1 when any question failed, else 0. A promptless
+"otekin chat" or "otekin --select chat" on a TERM=dumb terminal opens it
+automatically.
 
 Reduced motion (--reduced-motion or OTEKIN_REDUCED_MOTION=1) keeps the full-screen
 workspace and one-shot chat still: the status shows "… <what is happening>" with
@@ -187,6 +189,11 @@ function unexpectedArgumentError(arg) {
     'Give one choice, such as "otekin cv". Run "otekin --help" to see the options.';
 }
 
+function conflictingChoicesError(first, second) {
+  return `Conflicting choices: ${first} and ${second}\n` +
+    'Give one choice, such as "otekin cv". Run "otekin --help" to see the options.';
+}
+
 function parseArgs(argv) {
   const opts = {
     help: false,
@@ -217,6 +224,12 @@ function parseArgs(argv) {
       const alone = option === '--select' ? `--select ${selected}` : option;
       opts.chatSelectionError = `${option} does not combine with chat. Run "otekin chat" for chat, or "otekin ${alone}" without chat.`;
     }
+    // Two different choices: refuse rather than open whichever came last. Under a command
+    // (chat, pilcrow) a choice is already an error with its own message.
+    if (!opts.command && opts.select && opts.select !== selected) {
+      opts.error ||= conflictingChoicesError(opts.select, selected);
+      return;
+    }
     opts.select = selected;
   }
 
@@ -244,7 +257,11 @@ function parseArgs(argv) {
     else if (a === '--upgrade') opts.upgrade = true;
     else if (a === '--cv' || a === '--resume') selectChoice('cv', a);
     else if (a === '-s' || a === '--select' || a.startsWith('--select=')) {
-      const value = a.startsWith('--select=') ? a.slice('--select='.length) : argv[(i += 1)];
+      let value;
+      if (a.startsWith('--select=')) value = a.slice('--select='.length);
+      // An option-shaped next word is never a choice: the value is missing, and that word
+      // is left to be parsed as the option it is. An explicit --select=--x still reports it.
+      else if (!OPTION_SHAPE.test(argv[i + 1] ?? '')) value = argv[(i += 1)];
       if (value && value !== '--') selectChoice(value, '--select');
       else if (!opts.error) {
         opts.error = 'Missing value for --select';
@@ -261,6 +278,16 @@ function parseArgs(argv) {
 function isInteractiveAllowed(opts) {
   if (opts.nonInteractive) return false;
   return Boolean(process.stdin.isTTY && outputTheme.interactive);
+}
+
+// Whether a promptless chat, from `otekin chat` or `--select chat`, opens linear chat on this terminal.
+function wantsLinearChat(opts) {
+  return prefersLinearChat({
+    stdinIsTTY: process.stdin.isTTY,
+    stdoutIsTTY: process.stdout.isTTY,
+    term: process.env.TERM,
+    nonInteractive: opts.nonInteractive
+  });
 }
 
 function printNonInteractive() {
@@ -291,6 +318,10 @@ async function handleChoice(choice, opts) {
   if (choice === 'exit') return;
 
   if (choice === 'chat') {
+    if (wantsLinearChat(opts)) {
+      await runLinearChat('', opts);
+      return;
+    }
     if (!isInteractiveAllowed(opts)) {
       process.stderr.write('Interactive chat requires a terminal. Use `otekin chat "your question"` for one-shot chat.\n');
       process.exitCode = 1;
@@ -344,15 +375,13 @@ function restoreTerminal() {
   if (process.stdout.isTTY) showCursor();
 }
 
-// What a write to stdout fails with once the program reading it has gone away, as in
-// `otekin chat "…" | head -2`. Windows can report a closed pipe as EOF.
-const CLOSED_STDOUT_CODES = new Set(['EPIPE', 'EOF', 'ERR_STREAM_DESTROYED']);
-
-// Nothing otekin prints from here on can be read, so stop quietly, as other command-line tools
-// do: no stack trace, and the exit code the command already set (else 0). Exiting also ends an
-// in-flight chat request or linear session. Any other stdout error is rethrown, as before.
+// When a write to stdout fails because the program reading it has gone away (isClosedStdoutError
+// in lib/terminal.js lists the codes that count), nothing otekin prints from here on can be read,
+// so stop quietly, as other command-line tools do: no stack trace, and the exit code the command
+// already set (else 0). Exiting also ends an in-flight chat request or linear session. Any other
+// stdout error is rethrown, as before.
 function onStdoutError(error) {
-  if (!error || !CLOSED_STDOUT_CODES.has(error.code)) throw error;
+  if (!isClosedStdoutError(error)) throw error;
   restoreTerminal();
   process.exit();
 }
@@ -487,19 +516,24 @@ async function runStatusCheck(opts) {
 }
 
 // Shares saved history with the full-screen chat when stdin is a terminal; piped sessions never
-// touch it. Resolves when the session ends; it always exits 0.
+// touch it. Resolves when the session ends. Piped input exits 1 when any question failed, so a
+// script can tell; at a terminal a person saw the error and could /retry, so the exit code stays 0.
 // /save and the /copy fallback write to the current directory.
 async function runLinearChat(firstPrompt, opts) {
+  const interactive = Boolean(process.stdin.isTTY);
   const session = startLinearChat({
     input: process.stdin,
     output: process.stdout,
     error: process.stderr,
     services: { prepareRequestMessages, ensureChatServiceAwake, requestChat, assistantMessageFromResponse },
     firstPrompt,
+    interactive,
     saveDirectory: process.cwd(),
     copy: (text) => copyToClipboard(text),
     historyFile: historyFileFor(opts),
-    historyStore: chatHistory
+    historyStore: chatHistory,
+    // Set only a failure code, never reset one, as soon as a piped question fails so an early stdout close keeps it.
+    onQuestionError: interactive ? undefined : () => { process.exitCode = 1; }
   });
   const onInterrupt = () => session.interrupt();
   process.on('SIGINT', onInterrupt);
@@ -621,12 +655,7 @@ async function main() {
       return;
     }
 
-    if (prefersLinearChat({
-      stdinIsTTY: process.stdin.isTTY,
-      stdoutIsTTY: process.stdout.isTTY,
-      term: process.env.TERM,
-      nonInteractive: opts.nonInteractive
-    })) {
+    if (wantsLinearChat(opts)) {
       await runLinearChat('', opts);
       return;
     }

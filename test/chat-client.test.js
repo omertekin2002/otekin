@@ -4,6 +4,7 @@ const assert = require('assert');
 const dns = require('dns');
 const http = require('http');
 const net = require('net');
+const { mock } = require('node:test');
 const {
   MAX_MESSAGE_CHARACTERS,
   MAX_MESSAGES,
@@ -91,6 +92,290 @@ test('ensureChatServiceAwake retries transient wake-up responses', async () => {
     assert.strictEqual(result.ok, true);
     assert.strictEqual(requests, 3);
   });
+});
+
+// Replaces dns.lookup while `run` runs. `outcomes[n]` decides the nth lookup: 'fail' errors with
+// ENOTFOUND at once, as a resolver would for a name that doesn't exist; 'local' resolves to
+// 127.0.0.1. The last outcome repeats. Resolves to how many lookups there were.
+async function withScriptedLookup(outcomes, run) {
+  const lookup = dns.lookup;
+  let calls = 0;
+  /** @type {any} */ (dns).lookup = (hostname, options, callback) => {
+    const done = typeof options === 'function' ? options : callback;
+    const outcome = outcomes[Math.min(calls, outcomes.length - 1)];
+    calls += 1;
+    if (outcome === 'fail') {
+      process.nextTick(done, Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }));
+      return;
+    }
+    lookup('127.0.0.1', typeof options === 'function' ? {} : options, done);
+  };
+  try {
+    await run();
+  } finally {
+    dns.lookup = lookup;
+  }
+  return calls;
+}
+
+// The endpoint of a fixture server, under a name that only withScriptedLookup resolves. Fixtures
+// used this way close each connection, so every request looks the name up again.
+function unresolvedName(endpoint) {
+  const url = new URL(endpoint);
+  url.hostname = 'otekin-chat.invalid';
+  return url.href;
+}
+
+test('ensureChatServiceAwake gives up on a refused connection within seconds, after 3 attempts', async () => {
+  const port = await closedPort();
+  const endpoint = `http://127.0.0.1:${port}/v1/chat`;
+  const connectMs = await refusedConnectMs(port);
+  let error;
+  const startedAt = Date.now();
+  // The default options: 1 s, then 2 s between the 3 attempts, none starting after 5 s.
+  const sent = await sentHttpRequests(async () => {
+    error = await rejection(ensureChatServiceAwake({ endpoint }));
+  });
+  const elapsedMs = Date.now() - startedAt;
+  assert.strictEqual(error.message, 'Unable to reach chat service.');
+  assert.strictEqual(error.connectionFailed, true);
+  assert.strictEqual(error.statusCode, null);
+  // Where a refused connect takes seconds (Windows), the 5 s window leaves room for only 2.
+  if (connectMs < 500) assert.deepStrictEqual(sent, ['GET', 'GET', 'GET']);
+  else assert.ok(sent.length >= 2 && sent.length <= 3, `${sent.length} attempts`);
+  assert.ok(elapsedMs >= 2900, `gave up too soon, after ${elapsedMs} ms`);
+  assert.ok(elapsedMs < 6000 + connectMs, `took ${elapsedMs} ms (one refused connect: ${connectMs} ms)`);
+});
+
+test('ensureChatServiceAwake gives up on a name that does not resolve after 3 attempts', async () => {
+  let error;
+  const startedAt = Date.now();
+  const lookups = await withScriptedLookup(['fail'], async () => {
+    error = await rejection(ensureChatServiceAwake({
+      endpoint: 'http://otekin-chat.invalid/v1/chat',
+      connectionRetryDelayMs: 5
+    }));
+  });
+  assert.strictEqual(error.message, 'Unable to reach chat service.');
+  assert.strictEqual(error.connectionFailed, true);
+  assert.strictEqual(lookups, 3);
+  assert.ok(Date.now() - startedAt < 1000);
+});
+
+test('ensureChatServiceAwake starts no connection retry past its window when each failure is slow', async () => {
+  // A fake clock (Date and setTimeout) that only moves when the test ticks it, so how late a slow
+  // runner fires real timers can't change which attempts fall inside the window.
+  const clock = mock.timers;
+  clock.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const lookup = dns.lookup;
+  /** @type {number[]} */
+  const lookupsAt = [];
+  // A resolver that takes 80 ms to say a name doesn't exist, as one with search domains can.
+  /** @type {any} */ (dns).lookup = (hostname, options, callback) => {
+    const done = typeof options === 'function' ? options : callback;
+    lookupsAt.push(Date.now());
+    setTimeout(done, 80, Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }));
+  };
+  let error;
+  try {
+    let settled = false;
+    const wake = rejection(ensureChatServiceAwake({
+      endpoint: 'http://otekin-chat.invalid/v1/chat',
+      connectionRetryDelayMs: 10,
+      connectionWindowMs: 150
+    })).then((value) => {
+      settled = true;
+      return value;
+    });
+    // Let every callback that is due run before the clock moves on by 1 ms.
+    for (let elapsedMs = 0; !settled; elapsedMs += 1) {
+      assert.ok(elapsedMs <= 1000, 'still waiting after 1000 fake ms');
+      await new Promise((resolve) => setImmediate(resolve));
+      if (!settled) clock.tick(1);
+    }
+    error = await wake;
+  } finally {
+    dns.lookup = lookup;
+    clock.reset();
+  }
+  assert.strictEqual(error.message, 'Unable to reach chat service.');
+  assert.strictEqual(error.connectionFailed, true);
+  // The first attempt fails at 80 ms and the second starts after the 10 ms delay, at 90 ms, and
+  // fails at 170 ms. A third would start after a 20 ms delay, at 190 ms: past the 150 ms window,
+  // though the default 3 connection attempts would still allow it.
+  assert.deepStrictEqual(lookupsAt, [0, 90]);
+});
+
+test('ensureChatServiceAwake starts no connection retry when a late timer wakes past its window', async () => {
+  const clock = mock.timers;
+  clock.enable({ apis: ['Date', 'setTimeout'], now: 0 });
+  const lookup = dns.lookup;
+  /** @type {number[]} */
+  const lookupsAt = [];
+  /** @type {any} */ (dns).lookup = (hostname, options, callback) => {
+    const done = typeof options === 'function' ? options : callback;
+    lookupsAt.push(Date.now());
+    process.nextTick(done, Object.assign(new Error(`getaddrinfo ENOTFOUND ${hostname}`), { code: 'ENOTFOUND' }));
+  };
+  let error;
+  try {
+    let settled = false;
+    const wake = rejection(ensureChatServiceAwake({
+      endpoint: 'http://otekin-chat.invalid/v1/chat'
+    })).then((value) => {
+      settled = true;
+      return value;
+    });
+    for (let turns = 0; turns < 5 && !settled; turns += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.deepStrictEqual(lookupsAt, [0]);
+    assert.strictEqual(settled, false);
+    // Simulate a stalled timer firing after the 5 s connection window has elapsed.
+    clock.setTime(6000);
+    clock.tick(1000);
+    for (let turns = 0; turns < 5 && !settled; turns += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.strictEqual(settled, true, 'wake did not settle after late timer');
+    error = await wake;
+  } finally {
+    dns.lookup = lookup;
+    clock.reset();
+  }
+  assert.strictEqual(error.message, 'Unable to reach chat service.');
+  assert.strictEqual(error.connectionFailed, true);
+  assert.deepStrictEqual(lookupsAt, [0]);
+});
+
+test('ensureChatServiceAwake recovers when the connection comes back within its attempts', async () => {
+  let requests = 0;
+  await withServer((request, response) => {
+    request.resume();
+    requests += 1;
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ ok: true, service: 'signloop-chat-service' }));
+  }, async (endpoint) => {
+    let result;
+    const lookups = await withScriptedLookup(['fail', 'fail', 'local'], async () => {
+      result = await ensureChatServiceAwake({ endpoint: unresolvedName(endpoint), connectionRetryDelayMs: 5 });
+    });
+    assert.deepStrictEqual(result, { ok: true, service: 'signloop-chat-service' });
+    assert.strictEqual(lookups, 3);
+    assert.strictEqual(requests, 1);
+  });
+});
+
+test('ensureChatServiceAwake counts only consecutive connection failures', async () => {
+  let requests = 0;
+  await withServer((request, response) => {
+    request.resume();
+    requests += 1;
+    const ready = requests >= 2;
+    response.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json', Connection: 'close' });
+    response.end(JSON.stringify(ready ? { ok: true } : { error: 'starting' }));
+  }, async (endpoint) => {
+    let result;
+    // Four connection failures in all, but a 503 between them resets the count.
+    const lookups = await withScriptedLookup(['fail', 'fail', 'local', 'fail', 'fail', 'local'], async () => {
+      result = await ensureChatServiceAwake({
+        endpoint: unresolvedName(endpoint),
+        retryDelayMs: 1,
+        connectionRetryDelayMs: 1
+      });
+    });
+    assert.deepStrictEqual(result, { ok: true });
+    assert.strictEqual(lookups, 6);
+    assert.strictEqual(requests, 2);
+  });
+});
+
+test('ensureChatServiceAwake keeps retrying wake-up responses past the connection limit', async () => {
+  let requests = 0;
+  await withServer((request, response) => {
+    request.resume();
+    requests += 1;
+    const ready = requests > 5;
+    response.writeHead(ready ? 200 : [502, 503, 504][requests % 3], { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(ready ? { ok: true } : { error: 'starting' }));
+  }, async (endpoint) => {
+    const result = await ensureChatServiceAwake({ endpoint, retryDelayMs: 1 });
+    assert.deepStrictEqual(result, { ok: true });
+    assert.strictEqual(requests, 6);
+  });
+
+  // A budget that runs out on wake-up responses still says the service did not wake up.
+  requests = 0;
+  await withServer((request, response) => {
+    request.resume();
+    requests += 1;
+    response.writeHead(503, { 'Content-Type': 'application/json', 'X-Request-Id': 'wake-503' });
+    response.end(JSON.stringify({ error: 'starting' }));
+  }, async (endpoint) => {
+    const error = await rejection(ensureChatServiceAwake({ endpoint, retryDelayMs: 10, timeoutMs: 150 }));
+    assert.strictEqual(error.message, 'Chat service did not wake up in time.');
+    assert.strictEqual(error.connectionFailed, false);
+    assert.strictEqual(error.statusCode, 503);
+    assert.strictEqual(error.requestId, 'wake-503');
+    assert.ok(requests > 3, `only ${requests} requests`);
+  });
+});
+
+test('ensureChatServiceAwake says it cannot reach the service when the budget ends on a connection failure', async () => {
+  let requests = 0;
+  await withServer((request, response) => {
+    request.resume();
+    requests += 1;
+    response.writeHead(503, { 'Content-Type': 'application/json', Connection: 'close' });
+    response.end(JSON.stringify({ error: 'starting' }));
+  }, async (endpoint) => {
+    let error;
+    // A 503, then connection failures until the 300 ms deadline, before a third one in a row.
+    await withScriptedLookup(['local', 'fail'], async () => {
+      error = await rejection(ensureChatServiceAwake({
+        endpoint: unresolvedName(endpoint),
+        timeoutMs: 300,
+        retryDelayMs: 1,
+        connectionRetryDelayMs: 200
+      }));
+    });
+    assert.strictEqual(error.message, 'Unable to reach chat service.');
+    assert.strictEqual(error.connectionFailed, true);
+    assert.strictEqual(requests, 1);
+  });
+
+  // The same when the attempt budget, rather than the time, ends on one.
+  requests = 0;
+  await withServer((request, response) => {
+    request.resume();
+    requests += 1;
+    response.writeHead(503, { 'Content-Type': 'application/json', Connection: 'close' });
+    response.end(JSON.stringify({ error: 'starting' }));
+  }, async (endpoint) => {
+    let error;
+    await withScriptedLookup(['local', 'fail'], async () => {
+      error = await rejection(ensureChatServiceAwake({
+        endpoint: unresolvedName(endpoint),
+        attempts: 2,
+        retryDelayMs: 1,
+        connectionRetryDelayMs: 1
+      }));
+    });
+    assert.strictEqual(error.message, 'Unable to reach chat service.');
+    assert.strictEqual(requests, 1);
+  });
+});
+
+test('ensureChatServiceAwake can be cancelled while it waits to retry a connection', async () => {
+  const endpoint = `http://127.0.0.1:${await closedPort()}/v1/chat`;
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const pending = rejection(ensureChatServiceAwake({ endpoint, signal: controller.signal }));
+  setTimeout(() => controller.abort(), 200);
+  const error = await pending;
+  assert.strictEqual(error.message, 'Chat request was cancelled.');
+  assert.strictEqual(error.connectionFailed, false);
+  assert.ok(Date.now() - startedAt < 900);
 });
 
 test('checkChatService supports an explicit health endpoint override', async () => {
@@ -523,6 +808,20 @@ async function closedPort() {
   let port = 0;
   await withTcpServer(() => {}, async (free) => { port = free; });
   return port;
+}
+
+// How long one refused connection to `port` takes to fail here: at once on Linux and macOS, but
+// about 2 s on Windows, which retries a refused SYN. Timing bounds add it once per attempt.
+function refusedConnectMs(port) {
+  const startedAt = Date.now();
+  return new Promise((resolve) => {
+    const socket = net.connect(port, '127.0.0.1');
+    socket.once('error', () => resolve(Date.now() - startedAt));
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(Date.now() - startedAt);
+    });
+  });
 }
 
 /** Resolves to the ChatApiError that `promise` rejects with. */
