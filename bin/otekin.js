@@ -117,8 +117,9 @@ their URLs. It never redraws or animates. /last prints the latest reply again,
 without the network. /retry sends the last message again, /save writes the
 conversation to a Markdown file, and /copy copies the latest reply (or saves it
 to a file when no clipboard works). /clear forgets the conversation. Ctrl+C
-cancels a reply; Ctrl+C or Ctrl+D when idle, /exit or /quit ends it. A
-promptless "otekin chat" on a TERM=dumb terminal opens it automatically.
+cancels a reply; Ctrl+C or Ctrl+D when idle, /exit or /quit ends it. Piped
+linear chat exits with code 1 when any question failed, else 0. A promptless
+"otekin chat" on a TERM=dumb terminal opens it automatically.
 
 Reduced motion (--reduced-motion or OTEKIN_REDUCED_MOTION=1) keeps the full-screen
 workspace and one-shot chat still: the status shows "… <what is happening>" with
@@ -487,7 +488,8 @@ async function runStatusCheck(opts) {
 }
 
 // Shares saved history with the full-screen chat when stdin is a terminal; piped sessions never
-// touch it. Resolves when the session ends; it always exits 0.
+// touch it. Resolves when the session ends. Piped input exits 1 when any question failed, so a
+// script can tell; at a terminal a person saw the error and could /retry, so the exit code stays 0.
 // /save and the /copy fallback write to the current directory.
 async function runLinearChat(firstPrompt, opts) {
   const session = startLinearChat({
@@ -504,7 +506,9 @@ async function runLinearChat(firstPrompt, opts) {
   const onInterrupt = () => session.interrupt();
   process.on('SIGINT', onInterrupt);
   try {
-    await session.finished;
+    const outcome = await session.finished;
+    // Sets only a failure code, never resets one: a run that is fine leaves the exit code as it was.
+    if (outcome.failed && !outcome.interactive) process.exitCode = 1;
   } finally {
     process.removeListener('SIGINT', onInterrupt);
   }

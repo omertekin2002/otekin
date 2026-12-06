@@ -1249,7 +1249,8 @@ test('CLI linear chat says a question was not sent when the health check fails, 
   const bodies = [];
   await withServer(linearGateway(bodies, (_body, number) => sourcedReply(number)), async (endpoint, fixture) => {
     const result = await runCli(['chat', '--linear'], { OTEKIN_CHAT_API_URL: endpoint }, [], 'Q1\nQ2\n');
-    assert.strictEqual(result.code, 0);
+    // Both questions failed, so a script sees exit code 1.
+    assert.strictEqual(result.code, 1);
     // Piped questions run in order, so there is no /retry hint.
     assert.strictEqual(result.stderr,
       'Chat error: Chat service health check failed (HTTP 500). Your question was not sent.\n'.repeat(2));
@@ -1268,7 +1269,8 @@ test('CLI linear chat reports a gateway error and keeps going with the previous 
     ? { status: 502, body: { error: 'secret provider detail', code: 'generation_unavailable' } }
     : sourcedReply(number)), async (endpoint) => {
     const result = await runCli(['chat', '--linear'], { OTEKIN_CHAT_API_URL: endpoint }, [], 'Q1\nQ2\nQ3\n');
-    assert.strictEqual(result.code, 0);
+    // Q2 failed, so the run exits 1 although Q3 was answered.
+    assert.strictEqual(result.code, 1);
     // Piped questions run in order, so there is no /retry hint.
     assert.strictEqual(result.stderr,
       'Chat error: Chat generation is temporarily unavailable. Try again later. (Request ID: linear-req-7) ' +
@@ -1277,6 +1279,59 @@ test('CLI linear chat reports a gateway error and keeps going with the previous 
     assert.deepStrictEqual(bodies[2].messages.map((message) => message.content.split('\n')[0]), ['Q1', 'Answer 1 [1].', 'Q3']);
     assert.match(result.stdout, /Answer 3 \[1\]\./);
   });
+});
+
+test('CLI piped linear chat exits 1 when any question failed and 0 when every question was answered', async () => {
+  let refused = 0;
+  await withTcpServer(() => {}, async (port) => { refused = port; });
+  const down = { OTEKIN_CHAT_API_URL: `http://127.0.0.1:${refused}/chat` };
+  const unreachable = 'Chat error: Unable to reach chat service. Your question was not sent.\n';
+  // Nothing answers: every question fails, whether piped or given as the prompt with empty stdin.
+  for (const { args, input, errors } of [
+    { args: ['chat', '--linear'], input: 'q1\nq2\n', errors: 2 },
+    { args: ['chat', '--linear', 'q1'], input: '', errors: 1 }
+  ]) {
+    const result = await runCli(args, down, [], input, ROOT, 30000);
+    assert.strictEqual(result.code, 1, args.join(' '));
+    assert.strictEqual(result.stderr, unreachable.repeat(errors), args.join(' '));
+  }
+  // A question that can't be prepared, because it is over the length limit, is never sent and also fails.
+  const tooLong = await runCli(['chat', '--linear'], down, [], `${'x'.repeat(4001)}\n`);
+  assert.strictEqual(tooLong.code, 1);
+  assert.strictEqual(tooLong.stderr, 'Chat error: Chat prompt cannot exceed 4000 characters.\n');
+
+  const bodies = [];
+  await withServer(linearGateway(bodies, (_body, number) => number === 1
+    ? { status: 502, body: { error: 'provider detail', code: 'generation_unavailable' } }
+    : sourcedReply(number)), async (endpoint) => {
+    // The first question fails and the second is answered: its answer is on stdout, and the run exits 1.
+    const mixed = await runCli(['chat', '--linear'], { OTEKIN_CHAT_API_URL: endpoint }, [], 'q1\nq2\n');
+    assert.strictEqual(mixed.code, 1);
+    assert.match(mixed.stderr, /^Chat error: Chat generation is temporarily unavailable\./);
+    assert.match(mixed.stdout, /Answer 2 \[1\]\./);
+    // /retry answers the failed question, and the run still exits 1.
+    bodies.length = 0;
+    const retried = await runCli(['chat', '--linear'], { OTEKIN_CHAT_API_URL: endpoint }, [], 'q1\n/retry\n');
+    assert.strictEqual(retried.code, 1);
+    assert.match(retried.stdout, /Answer 2 \[1\]\./);
+  });
+
+  await withServer(linearGateway([], (_body, number) => sourcedReply(number)), async (endpoint) => {
+    for (const { args, input } of [{ args: ['chat', '--linear'], input: 'q1\nq2\n' }, { args: ['chat', '--linear', 'q1'], input: '' }]) {
+      const result = await runCli(args, { OTEKIN_CHAT_API_URL: endpoint }, [], input);
+      assert.strictEqual(result.code, 0, args.join(' '));
+      assert.strictEqual(result.stderr, '', args.join(' '));
+    }
+  });
+});
+
+test('CLI linear chat at a terminal exits 0 after a failed question', async () => {
+  let refused = 0;
+  await withTcpServer(() => {}, async (port) => { refused = port; });
+  const result = await runCli(['chat', '--linear', '--no-history'], { OTEKIN_CHAT_API_URL: `http://127.0.0.1:${refused}/chat` },
+    TTY_STDIN, 'q1\n/exit\n', ROOT, 30000);
+  assert.strictEqual(result.code, 0);
+  assert.strictEqual(result.stderr, 'Chat error: Unable to reach chat service. Your question was not sent. Type /retry to send it again.\n');
 });
 
 test('CLI linear chat /save writes to the current directory and /retry replaces the saved answer', async () => {
