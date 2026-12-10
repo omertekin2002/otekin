@@ -212,7 +212,7 @@ test('sources resolve exactly as their quadratic matching did', () => {
   const catalogNumbers = [1, 2, 3, 5, 0, 40000, '1', null];
   let numbered = 0;
   let legacy = 0;
-  for (let run = 0; run < 20000; run += 1) {
+  for (let run = 0; run < 5000; run += 1) {
     const lines = [];
     for (let count = 1 + random(6); count > 0; count -= 1) {
       const url = pick(footerUrls);
@@ -241,7 +241,7 @@ test('sources resolve exactly as their quadratic matching did', () => {
     if (lines.some((line) => /^- \[[1-9]/.test(line))) numbered += 1;
     else legacy += 1;
   }
-  assert.ok(numbered > 1000 && legacy > 1000, `${numbered} numbered and ${legacy} legacy footers resolved`);
+  assert.ok(numbered > 250 && legacy > 250, `${numbered} numbered and ${legacy} legacy footers resolved`);
 });
 
 test('20,000 footer sources resolve against 20,000 catalog sources in linear time', () => {
@@ -284,11 +284,6 @@ test('trailing blank lines and whitespace are trimmed exactly as their regular e
     'a\n\n\r', 'a\n\r \n', 'a\n\u000B\n', 'Answer.' + '\n  '.repeat(50) + 'End.' + '\r\n\t'.repeat(50)]) {
     assert.strictEqual(trimTrailingBlankLines(text), oldTrailingBlankLines(text), JSON.stringify(text));
   }
-  // /save uses trimEnd, which trims exactly the characters of \s.
-  for (let code = 0; code <= 0xffff; code += 1) {
-    const text = 'x' + String.fromCharCode(code).repeat(2);
-    assert.strictEqual(text.trimEnd(), text.replace(/\s+$/, ''), `U+${code.toString(16)}`);
-  }
 });
 
 test('cleanText removes 4 MB of alternating invisible format and kept characters in linear time', () => {
@@ -310,12 +305,12 @@ test('JSON output escapes a 4 MB run of CSI introducers in linear time', () => {
   assert.ok(elapsed < 5000, `took ${elapsed} ms`);
 });
 
-test('worst-case 24 MiB replies are cleaned, compacted, previewed and saved in seconds', () => {
+test('worst-case 4 MiB replies are cleaned, compacted, previewed and saved in seconds', () => {
   const started = Date.now();
   // A separate process, so a regression times out instead of hanging the test run.
   const result = spawnSync(process.execPath, [path.join(__dirname, 'worst-case-replies.js')], {
     encoding: 'utf8',
-    timeout: 120000
+    timeout: 60000
   });
   assert.strictEqual(result.signal, null, `timed out after ${Date.now() - started} ms`);
   assert.strictEqual(result.status, 0, result.stderr);

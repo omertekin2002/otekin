@@ -475,7 +475,9 @@ test('chat history saves exactly what re-stringifying after each dropped entry s
   const pieces = ['plain words ', 'çğıöşü ', '中文字 ', '😀🚀 ', 'quote " backslash \\ ', 'line\nbreak\t', '**bold** `code` '];
   let trimmed = 0;
   let promptsTrimmed = 0;
-  for (let seed = 1; seed <= 24; seed++) {
+  // Two seeds per scenario: each seed builds a conversation of several megabytes, so more seeds
+  // cost seconds without reaching new branches; the exact-cap cases below cover the edges.
+  for (let seed = 1; seed <= 6; seed++) {
     const random = seededRandom(seed);
     const pick = (list) => list[Math.floor(random() * list.length)];
     const text = (characters) => {

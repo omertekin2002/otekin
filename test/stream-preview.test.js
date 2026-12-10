@@ -340,9 +340,9 @@ test('reduced-motion preview shows a static status row and stays still between c
     preview.update('First words');
     await tick();
     assert.strictEqual(await term.screen(), `${PROMPT}\n\n  AI\n\n  First words\n  … Writing`);
-    // With no new text or label, many redraw intervals pass without a single write.
+    // With no new text or label, several redraw intervals pass without a single write.
     const still = term.raw();
-    await tick(1200);
+    await tick(REDRAW_INTERVAL_MS * 4);
     assert.strictEqual(term.raw(), still);
     // A new label rewrites only the status row, once.
     label = 'Reading page  example.com';
