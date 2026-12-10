@@ -1,18 +1,21 @@
 'use strict';
 
-// Run by linear-scans.test.js in its own process: sends worst-case replies of
-// MAX_RESPONSE_BYTES through every scan of reply text and prints how long each took.
+// Run by linear-scans.test.js in its own process: sends worst-case replies through every scan of
+// reply text and prints how long each took. The replies are 4 MiB, a sixth of MAX_RESPONSE_BYTES:
+// a quadratic or backtracking scan still takes hours at that size, so a regression still times
+// out, and the run takes about a second instead of nine.
 const os = require('os');
 const fs = require('fs');
 const path = require('path');
-const { MAX_RESPONSE_BYTES, assistantMessageFromResponse } = require('../lib/chat-client');
+const { assistantMessageFromResponse } = require('../lib/chat-client');
 const { formatChatResponse, resolveChatResponse, trimTrailingBlankLines } = require('../lib/chat-format');
 const { provisionalText } = require('../lib/stream-preview');
 const { cleanText } = require('../lib/terminal');
 const { saveGeneratedImages } = require('../lib/chat-images');
 const { replyMarkdown } = require('../lib/chat-export');
 
-const fill = (unit, tail) => unit.repeat(Math.floor(MAX_RESPONSE_BYTES / unit.length)) + (tail || '');
+const REPLY_BYTES = 4 * 1024 * 1024;
+const fill = (unit, tail) => unit.repeat(Math.floor(REPLY_BYTES / unit.length)) + (tail || '');
 const inputs = {
   'blank lines': fill('\n\n', 'x'),
   'blank lines with spaces': fill('\n ', 'x'),

@@ -1,17 +1,27 @@
 name: Test
 
+# Pull requests only: a push to a PR branch already triggers pull_request, so a push trigger ran
+# every PR commit twice. Pushes to main run lint, typecheck and tests in publish.yml.
+# workflow_dispatch runs this on a branch that has no pull request yet.
 on:
   pull_request:
-  push:
-    branches-ignore:
-      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# A new commit on the same pull request cancels the run for the commit before it.
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - uses: actions/checkout@v7
@@ -19,6 +29,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
 
       - run: npm ci
 
@@ -26,16 +37,33 @@ jobs:
 
       - run: npm run typecheck
 
+      # The package contents don't depend on the OS or Node version, so one check is enough.
+      - run: npm pack --dry-run --json > pack-result.json
+
+      - name: Verify published files
+        run: |
+          node -e "const files = require('./pack-result.json')[0].files.map((item) => item.path); if (['bin/otekin.js', 'lib/install-pilcrow.js', 'lib/chat-client.js', 'lib/stream-preview.js', 'lib/chat-export.js', 'lib/chat-history.js', 'lib/fullscreen.mjs', 'lib/editor.mjs', 'lib/profile.js'].some(file => !files.includes(file)) || files.some(file => file.startsWith('test/'))) process.exit(1)"
+
   test:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Every supported Node version on Linux. Windows and macOS run once each: their own code
+        # paths (clipboard and installer processes, rundll32, file modes, a closed-socket stdout on
+        # macOS) don't vary by Node version, and the platform branches that take a `platform`
+        # argument are already tested for win32 and darwin on the Linux legs.
+        os: [ubuntu-latest]
         node-version: [22, 24, 26]
+        include:
+          - os: windows-latest
+            node-version: 24
+          - os: macos-latest
+            node-version: 24
     defaults:
       run:
-        # Same shell on every OS, so the redirect and the quoted node -e work on Windows too.
+        # Same shell on every OS.
         shell: bash
 
     steps:
@@ -44,13 +72,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
+          cache: npm
 
       - run: npm ci
 
       - run: npm test
-
-      - run: npm pack --dry-run --json > pack-result.json
-
-      - name: Verify published files
-        run: |
-          node -e "const files = require('./pack-result.json')[0].files.map((item) => item.path); if (['bin/otekin.js', 'lib/install-pilcrow.js', 'lib/chat-client.js', 'lib/stream-preview.js', 'lib/chat-export.js', 'lib/chat-history.js', 'lib/fullscreen.mjs', 'lib/editor.mjs', 'lib/profile.js'].some(file => !files.includes(file)) || files.some(file => file.startsWith('test/'))) process.exit(1)"

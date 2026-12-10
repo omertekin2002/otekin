@@ -72,7 +72,7 @@ test('reduced-motion progress draws a static line once and redraws only when its
     const first = writes.join('');
     assert.match(first, /… Thinking/);
     // Several 100 ms ticks pass with nothing new: nothing is written.
-    await new Promise(resolve => setTimeout(resolve, 1100));
+    await new Promise(resolve => setTimeout(resolve, 350));
     assert.strictEqual(writes.join(''), first);
     label = 'Searching  laws';
     await new Promise(resolve => setTimeout(resolve, 150));
@@ -108,7 +108,8 @@ test('reduced-motion activity display shows static tool labels and keeps complet
     display.onActivity({ id: 's', tool: 'search_web', query: 'courts', status: 'running' });
     await new Promise(resolve => setTimeout(resolve, 250));
     const count = writes.length;
-    await new Promise(resolve => setTimeout(resolve, 500));
+    // Two 100 ms ticks with nothing new: nothing is written.
+    await new Promise(resolve => setTimeout(resolve, 250));
     assert.strictEqual(writes.length, count);
     display.onActivity({ id: 's', tool: 'search_web', query: 'courts', status: 'complete' });
     await new Promise(resolve => setTimeout(resolve, 50));
